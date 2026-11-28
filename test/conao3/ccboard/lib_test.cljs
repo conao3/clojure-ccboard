@@ -1,7 +1,8 @@
 (ns conao3.ccboard.lib-test
   (:require
    [cljs.test :refer [deftest is testing]]
-   [conao3.ccboard.lib :as c.lib]))
+   [conao3.ccboard.lib :as c.lib]
+   [conao3.ccboard.util :as c.util]))
 
 (defn stringify [x]
   (js/JSON.stringify (clj->js x)))
@@ -260,3 +261,34 @@
                     {:typename "Project" :id "id3" :projectId "proj-3" :name "/path/3"}]]
       (is (= "proj-2" (:projectId (c.lib/find-project-by-id projects "proj-2"))))
       (is (nil? (c.lib/find-project-by-id projects "proj-99"))))))
+
+(def ^:private queried-messages
+  (mapv c.util/->kebab-case-keyword-map
+        [{"__typename" "AssistantMessage"
+          "id" "a1"
+          "assistantMessage" {"content" [{"type" "text" "text" "Editing."}
+                                         {"type" "tool_use" "id" "tool-1" "name" "Edit"}]}}
+         {"__typename" "UserMessage"
+          "id" "u1"
+          "userMessage" {"content" [{"type" "tool_result"
+                                     "tool_use_id" "tool-1"
+                                     "content" "updated"
+                                     "toolUseResult" {"filePath" "/a.txt"
+                                                      "structuredPatch" [{"oldStart" 12 "newStart" 12 "lines" ["-a" "+b"]}]}}]}}
+         {"__typename" "UserMessage"
+          "id" "u2"
+          "userMessage" {"content" [{"type" "text" "text" "Thanks."}]}}]))
+
+(deftest messages->tool-results-test
+  (testing "indexes the tool results by tool use id"
+    (is (= {"tool-1" {:type "tool_result"
+                      :tool-use-id "tool-1"
+                      :content "updated"
+                      :tool-use-result {:file-path "/a.txt"
+                                        :structured-patch [{:old-start 12 :new-start 12 :lines ["-a" "+b"]}]}
+                      :source-message-id "u1"}}
+           (c.lib/messages->tool-results queried-messages)))))
+
+(deftest count-tool-calls-test
+  (testing "counts the tool use blocks of assistant messages"
+    (is (= 1 (c.lib/count-tool-calls queried-messages)))))

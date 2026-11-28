@@ -291,3 +291,22 @@
 (s/defn project-basename :- s/Str
   [project-name :- s/Str]
   (last (str/split project-name #"/")))
+
+(s/defn messages->tool-results :- {s/Str s/Any}
+  [messages :- [s/Any]]
+  (->> messages
+       (filter #(= "UserMessage" (:typename %)))
+       (mapcat (fn [msg]
+                 (->> (get-in msg [:user-message :content])
+                      (filter #(= "tool_result" (:type %)))
+                      (map #(assoc % :source-message-id (:id msg))))))
+       (filter :tool-use-id)
+       (reduce (fn [m block] (assoc m (:tool-use-id block) block)) {})))
+
+(s/defn count-tool-calls :- s/Int
+  [messages :- [s/Any]]
+  (->> messages
+       (filter #(= "AssistantMessage" (:typename %)))
+       (mapcat #(get-in % [:assistant-message :content]))
+       (filter #(= "tool_use" (:type %)))
+       count))

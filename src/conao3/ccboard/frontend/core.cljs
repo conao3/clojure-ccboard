@@ -458,8 +458,8 @@
   (let [render-structured-patch
         (fn []
           (let [all-lines (mapcat (fn [hunk]
-                                    (let [old-start (:oldStart hunk)
-                                          new-start (:newStart hunk)]
+                                    (let [old-start (:old-start hunk)
+                                          new-start (:new-start hunk)]
                                       (loop [lines (:lines hunk)
                                              old-line-num old-start
                                              new-line-num new-start
@@ -621,7 +621,7 @@
           summary (tool-use-summary tool-name input-map)
           is-edit? (= "Edit" tool-name)
           result-content (:content result)
-          tool-use-result (:toolUseResult result)
+          tool-use-result (:tool-use-result result)
           result-summary (when (and result-content (not is-edit?))
                            (let [s (str result-content)]
                              (if (> (count s) 60) (str (subs s 0 60) "...") s)))]
@@ -646,10 +646,10 @@
            [RawDetails {:message-id (:source-message-id result)}])]]
        (when (and is-edit? tool-use-result)
          [:div.mt-1.pl-4
-          [EditDiffView {:file-path (:filePath tool-use-result)
-                         :structured-patch (:structuredPatch tool-use-result)
-                         :old-string (:oldString tool-use-result)
-                         :new-string (:newString tool-use-result)}]])])
+          [EditDiffView {:file-path (:file-path tool-use-result)
+                         :structured-patch (:structured-patch tool-use-result)
+                         :old-string (:old-string tool-use-result)
+                         :new-string (:new-string tool-use-result)}]])])
 
     "tool_result"
     nil
@@ -860,20 +860,9 @@
     (let [messages (for [^js item (.-items async-list)]
                      (-> item js->clj c.util/->kebab-case-keyword-map))
           has-next-page (.-current has-next-page-ref)
-          tool-results (->> messages
-                            (filter #(= "UserMessage" (:typename %)))
-                            (mapcat (fn [msg]
-                                      (->> (get-in msg [:message :content])
-                                           (filter #(= "tool_result" (:type %)))
-                                           (map #(assoc % :source-message-id (:id msg))))))
-                            (filter :tool_use_id)
-                            (reduce (fn [m block] (assoc m (:tool_use_id block) block)) {}))
+          tool-results (c.lib/messages->tool-results messages)
           message-count (count messages)
-          tool-call-count (->> messages
-                               (filter #(= "AssistantMessage" (:typename %)))
-                               (mapcat #(get-in % [:message :content]))
-                               (filter #(= "tool_use" (:type %)))
-                               count)]
+          tool-call-count (c.lib/count-tool-calls messages)]
       (cond
         (nil? session-id) [:div.flex.flex-1.items-center.justify-center.text-gray-600 "Select a session to view messages"]
         (and (.-isLoading async-list) (zero? (count messages))) [:div.flex.flex-1.items-center.justify-center.text-gray-600 "Loading messages..."]

@@ -156,7 +156,9 @@
                                                       :endCursor (when (seq items) (c.util/encode-cursor (+ start-idx (dec (count items)))))}}
                                      c.util/->camelCaseKeywordMap
                                      clj->js)))))))}
-   "Message" {"__resolveType" (fn [obj] (aget obj "typename"))}})
+   "Message" {"__resolveType" (fn [obj] (aget obj "typename"))}
+   "UserMessageContent" {"tool_use_id" (fn [obj] (aget obj "toolUseId"))}
+   "AssistantMessageContent" {"tool_use_id" (fn [obj] (aget obj "toolUseId"))}})
 
 (defn ^:private get-public-dir []
   ;; In release mode, static files are at ../public relative to this script
