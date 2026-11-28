@@ -43,7 +43,7 @@ npx @conao3/ccboard
 
 Pick a project and a session in the sidebar to read its messages:
 
-![Session view with the project list, the session list, and the messages of the selected session](images/session.png)
+![Session view with the project list, the session list, and the messages, tool calls, and edit diff of the selected session](images/session.png)
 
 The code button that appears when you hover over a message opens its raw data, which you can copy as YAML or JSON:
 
