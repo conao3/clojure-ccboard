@@ -20,7 +20,7 @@ type AssistantMessageUsage {
   cache_read_input_tokens: Int!
   cache_creation: CacheCreation
   output_tokens: Int!
-  service_tier: String!
+  service_tier: String
 }
 
 type AssistantMessageContent {

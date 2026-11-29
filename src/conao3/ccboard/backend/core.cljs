@@ -10,6 +10,7 @@
    ["node:os" :as os]
    ["node:path" :as path]
    ["node:readline" :as readline]
+   [camel-snake-kebab.core :as csk]
    [clojure.string :as str]
    [conao3.ccboard.lib :as c.lib]
    [conao3.ccboard.util :as c.util]
@@ -115,6 +116,11 @@
                     (parse-message-line project-id session-id idx (nth lines idx))))
       nil)))
 
+(defn ^:private camel-case-key-resolvers [fields]
+  (->> fields
+       (map (fn [field] [field (fn [obj] (aget obj (csk/->camelCaseString field)))]))
+       (into {})))
+
 (def resolvers
   {"Query" {"hello" (fn [] "Hello from Apollo Server!")
             "projects" (fn [_ ^js args]
@@ -157,8 +163,16 @@
                                      c.util/->camelCaseKeywordMap
                                      clj->js)))))))}
    "Message" {"__resolveType" (fn [obj] (aget obj "typename"))}
-   "UserMessageContent" {"tool_use_id" (fn [obj] (aget obj "toolUseId"))}
-   "AssistantMessageContent" {"tool_use_id" (fn [obj] (aget obj "toolUseId"))}})
+   "UserMessageContent" (camel-case-key-resolvers ["tool_use_id"])
+   "AssistantMessageContent" (camel-case-key-resolvers ["tool_use_id"])
+   "AssistantMessageMessage" (camel-case-key-resolvers ["stop_reason" "stop_sequence"])
+   "AssistantMessageUsage" (camel-case-key-resolvers ["input_tokens"
+                                                      "cache_creation_input_tokens"
+                                                      "cache_read_input_tokens"
+                                                      "cache_creation"
+                                                      "output_tokens"
+                                                      "service_tier"])
+   "CacheCreation" (camel-case-key-resolvers ["ephemeral_5m_input_tokens" "ephemeral_1h_input_tokens"])})
 
 (defn ^:private get-public-dir []
   ;; In release mode, static files are at ../public relative to this script
