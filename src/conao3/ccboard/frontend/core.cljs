@@ -746,7 +746,7 @@
        [:div.h-2.w-2.flex-shrink-0.self-center.rounded-full.bg-positive-900]
        [:div.flex.flex-shrink-0.items-center.self-center [:> lucide/History {:size 14 :class "text-gray-600"}]]
        [:div.flex-shrink-0.font-medium.text-gray-900 "FileHistorySnapshot"]
-       (when (:isSnapshotUpdate message)
+       (when (:is-snapshot-update message)
          [:div.flex-shrink-0.rounded.bg-gray-600.px-1.text-xs.text-white "update"])
        [:div.truncate.text-xs.text-gray-600 (str file-count " tracked files")]]
       (when (pos? file-count)
@@ -782,7 +782,7 @@
      [:div.h-2.w-2.flex-shrink-0.self-center.rounded-full.bg-notice-700]
      [:div.flex.flex-shrink-0.items-center.self-center [:> lucide/HelpCircle {:size 14 :class "text-gray-600"}]]
      [:div.flex-shrink-0.font-medium.text-gray-900 "Unknown"]
-     [:div.truncate.text-xs.text-gray-600 (:messageId message)]]]
+     [:div.truncate.text-xs.text-gray-600 (:message-id message)]]]
    [RawDetails {:message-id (:id message)}]])
 
 (s/defn BrokenMessage :- c.schema/Hiccup
@@ -793,7 +793,7 @@
      [:div.h-2.w-2.flex-shrink-0.self-center.rounded-full.bg-negative-900]
      [:div.flex.flex-shrink-0.items-center.self-center [:> lucide/AlertTriangle {:size 14 :class "text-negative-1100"}]]
      [:div.flex-shrink-0.font-medium.text-negative-1100 "Broken"]
-     [:div.truncate.text-xs.text-gray-600 (:messageId message)]]]
+     [:div.truncate.text-xs.text-gray-600 (:message-id message)]]]
    [RawDetails {:message-id (:id message)}]])
 
 (s/defn SafeRenderMessage :- (s/maybe c.schema/Hiccup)
