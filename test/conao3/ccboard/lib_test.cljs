@@ -21,15 +21,15 @@
                 :message {:role "user" :content "Hello, world!"}}
           result (c.lib/parse-user-message data "project-id" "session-id" "uuid-123" 0 "{}" stringify)]
       (is (= "UserMessage" (:typename result)))
-      (is (= "project-id" (:projectId result)))
-      (is (= "session-id" (:sessionId result)))
-      (is (= "uuid-123" (:messageId result)))
-      (is (= "parent-uuid" (:parentUuid result)))
-      (is (false? (:isSidechain result)))
-      (is (= "human" (:userType result)))
+      (is (= "project-id" (:project-id result)))
+      (is (= "session-id" (:session-id result)))
+      (is (= "uuid-123" (:message-id result)))
+      (is (= "parent-uuid" (:parent-uuid result)))
+      (is (false? (:is-sidechain result)))
+      (is (= "human" (:user-type result)))
       (is (= "/home/user" (:cwd result)))
       (is (= "1.0.0" (:version result)))
-      (is (= "main" (:gitBranch result)))
+      (is (= "main" (:git-branch result)))
       (is (= "2024-01-01T00:00:00Z" (:timestamp result)))
       (is (= "user" (-> result :message :role)))
       (is (= 1 (count (-> result :message :content))))
@@ -47,7 +47,16 @@
       (is (= "text" (-> result :message :content first :type)))
       (is (= "First block" (-> result :message :content first :text)))
       (is (= "tool_result" (-> result :message :content second :type)))
-      (is (= "tool-1" (-> result :message :content second :tool_use_id)))))
+      (is (= "tool-1" (-> result :message :content second :tool_use_id)))
+      (is (= "{\"result\":\"ok\"}" (-> result :message :content second :content)))))
+
+  (testing "keeps string tool result content as is"
+    (let [data {:type "user"
+                :uuid "uuid-str"
+                :message {:role "user"
+                          :content [{:type "tool_result" :tool_use_id "tool-1" :content "say \"hi\"\nbye"}]}}
+          result (c.lib/parse-user-message data "proj" "sess" "uuid-str" 1 "{}" stringify)]
+      (is (= "say \"hi\"\nbye" (-> result :message :content first :content)))))
 
   (testing "parses thinking metadata"
     (let [data {:type "user"
@@ -55,9 +64,9 @@
                 :message {:role "user" :content "test"}
                 :thinkingMetadata {:level "high" :disabled false :triggers ["trigger1"]}}
           result (c.lib/parse-user-message data "proj" "sess" "uuid-789" 2 "{}" stringify)]
-      (is (= "high" (-> result :thinkingMetadata :level)))
-      (is (false? (-> result :thinkingMetadata :disabled)))
-      (is (= ["trigger1"] (-> result :thinkingMetadata :triggers))))))
+      (is (= "high" (-> result :thinking-metadata :level)))
+      (is (false? (-> result :thinking-metadata :disabled)))
+      (is (= ["trigger1"] (-> result :thinking-metadata :triggers))))))
 
 (deftest parse-assistant-message-test
   (testing "parses assistant message with text content"
@@ -83,12 +92,12 @@
                                   :cache_read_input_tokens 5}}}
           result (c.lib/parse-assistant-message data "proj" "sess" "uuid-asst" 0 "{}" stringify)]
       (is (= "AssistantMessage" (:typename result)))
-      (is (= "proj" (:projectId result)))
-      (is (= "sess" (:sessionId result)))
-      (is (= "uuid-asst" (:messageId result)))
-      (is (= "req-123" (:requestId result)))
+      (is (= "proj" (:project-id result)))
+      (is (= "sess" (:session-id result)))
+      (is (= "uuid-asst" (:message-id result)))
+      (is (= "req-123" (:request-id result)))
       (is (= "claude-3" (-> result :message :model)))
-      (is (= "msg-id" (-> result :message :messageId)))
+      (is (= "msg-id" (-> result :message :message-id)))
       (is (= "assistant" (-> result :message :role)))
       (is (= "end_turn" (-> result :message :stop_reason)))
       (is (= 100 (-> result :message :usage :input_tokens)))
@@ -144,15 +153,15 @@
                 :compactMetadata {:trigger "auto" :preTokens 100}}
           result (c.lib/parse-system-message data "proj" "sess" "uuid-sys" 0 "{}")]
       (is (= "SystemMessage" (:typename result)))
-      (is (= "parent" (:parentUuid result)))
-      (is (= "logical-parent" (:logicalParentUuid result)))
-      (is (true? (:isSidechain result)))
+      (is (= "parent" (:parent-uuid result)))
+      (is (= "logical-parent" (:logical-parent-uuid result)))
+      (is (true? (:is-sidechain result)))
       (is (= "info" (:subtype result)))
       (is (= "System message content" (:content result)))
-      (is (true? (:isMeta result)))
+      (is (true? (:is-meta result)))
       (is (= "info" (:level result)))
-      (is (= "auto" (-> result :compactMetadata :trigger)))
-      (is (= 100 (-> result :compactMetadata :preTokens))))))
+      (is (= "auto" (-> result :compact-metadata :trigger)))
+      (is (= 100 (-> result :compact-metadata :preTokens))))))
 
 (deftest parse-summary-message-test
   (testing "parses summary message"
@@ -163,7 +172,7 @@
           result (c.lib/parse-summary-message data "proj" "sess" "uuid-sum" 0 "{}")]
       (is (= "SummaryMessage" (:typename result)))
       (is (= "This is a summary" (:summary result)))
-      (is (= "leaf-uuid" (:leafUuid result))))))
+      (is (= "leaf-uuid" (:leaf-uuid result))))))
 
 (deftest parse-file-history-snapshot-message-test
   (testing "parses file history snapshot message"
@@ -175,10 +184,10 @@
                 :isSnapshotUpdate true}
           result (c.lib/parse-file-history-snapshot-message data "proj" "sess" "uuid-fhs" 0 "{}" stringify)]
       (is (= "FileHistorySnapshotMessage" (:typename result)))
-      (is (= "msg-id" (-> result :snapshot :messageId)))
-      (is (some? (-> result :snapshot :trackedFileBackups)))
+      (is (= "msg-id" (-> result :snapshot :message-id)))
+      (is (some? (-> result :snapshot :tracked-file-backups)))
       (is (= "2024-01-01T00:00:00Z" (-> result :snapshot :timestamp)))
-      (is (true? (:isSnapshotUpdate result))))))
+      (is (true? (:is-snapshot-update result))))))
 
 (deftest parse-queue-operation-message-test
   (testing "parses queue operation message"
@@ -193,25 +202,25 @@
       (is (= "enqueue" (:operation result)))
       (is (= "2024-01-01T00:00:00Z" (:timestamp result)))
       (is (= "queue content" (:content result)))
-      (is (= "queue-session-id" (:queueSessionId result))))))
+      (is (= "queue-session-id" (:queue-session-id result))))))
 
 (deftest parse-unknown-message-test
   (testing "parses unknown message"
     (let [result (c.lib/parse-unknown-message "proj" "sess" "msg-id" 0 "raw line")]
       (is (= "UnknownMessage" (:typename result)))
-      (is (= "proj" (:projectId result)))
-      (is (= "sess" (:sessionId result)))
-      (is (= "msg-id" (:messageId result)))
-      (is (= "raw line" (:rawMessage result))))))
+      (is (= "proj" (:project-id result)))
+      (is (= "sess" (:session-id result)))
+      (is (= "msg-id" (:message-id result)))
+      (is (= "raw line" (:raw-message result))))))
 
 (deftest parse-broken-message-test
   (testing "parses broken message with index as id"
     (let [result (c.lib/parse-broken-message "proj" "sess" 5 "broken json")]
       (is (= "BrokenMessage" (:typename result)))
-      (is (= "proj" (:projectId result)))
-      (is (= "sess" (:sessionId result)))
-      (is (= "5" (:messageId result)))
-      (is (= "broken json" (:rawMessage result))))))
+      (is (= "proj" (:project-id result)))
+      (is (= "sess" (:session-id result)))
+      (is (= "5" (:message-id result)))
+      (is (= "broken json" (:raw-message result))))))
 
 (deftest parse-message-test
   (testing "dispatches to correct parser based on type"

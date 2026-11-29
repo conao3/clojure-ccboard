@@ -10,10 +10,10 @@
     (is (= "TWVzc2FnZTpmb28vYmFyL2Jheg==" (c.util/encode-id "Message" "foo/bar/baz")))))
 
 (deftest decode-id-test
-  (testing "decodes base64 into type and raw-id"
-    (is (= {:type "Project" :raw-id "foo"} (c.util/decode-id "UHJvamVjdDpmb28=")))
-    (is (= {:type "Session" :raw-id "foo/bar"} (c.util/decode-id "U2Vzc2lvbjpmb28vYmFy")))
-    (is (= {:type "Message" :raw-id "foo/bar/baz"} (c.util/decode-id "TWVzc2FnZTpmb28vYmFyL2Jheg==")))))
+  (testing "decodes base64 into node-type and raw-id"
+    (is (= {:node-type "Project" :raw-id "foo"} (c.util/decode-id "UHJvamVjdDpmb28=")))
+    (is (= {:node-type "Session" :raw-id "foo/bar"} (c.util/decode-id "U2Vzc2lvbjpmb28vYmFy")))
+    (is (= {:node-type "Message" :raw-id "foo/bar/baz"} (c.util/decode-id "TWVzc2FnZTpmb28vYmFyL2Jheg==")))))
 
 (deftest encode-decode-roundtrip-test
   (testing "encode and decode are inverse operations"
@@ -23,7 +23,7 @@
       (doseq [[type raw-id] test-cases]
         (let [encoded (c.util/encode-id type raw-id)
               decoded (c.util/decode-id encoded)]
-          (is (= type (:type decoded)))
+          (is (= type (:node-type decoded)))
           (is (= raw-id (:raw-id decoded))))))))
 
 (deftest path->slug-test

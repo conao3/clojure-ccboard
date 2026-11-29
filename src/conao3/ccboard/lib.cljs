@@ -36,7 +36,8 @@
     {:type (:type block)
      :text (:text block)
      :tool_use_id (:tool_use_id block)
-     :content (when-let [c (:content block)] (stringify-fn c))
+     :content (when-let [c (:content block)]
+                (if (string? c) c (stringify-fn c)))
      :toolUseResult (when (= "tool_result" (:type block))
                       (parse-tool-use-result tool-use-result))}))
 
@@ -160,14 +161,14 @@
    line :- s/Str]
   {:typename "QueueOperationMessage"
    :id (c.util/encode-id "Message" (str project-id "/" session-id "/" idx))
-   :projectId project-id
-   :sessionId session-id
-   :messageId message-id
-   :rawMessage line
+   :project-id project-id
+   :session-id session-id
+   :message-id message-id
+   :raw-message line
    :operation (:operation data)
    :timestamp (:timestamp data)
    :content (:content data)
-   :queueSessionId (:sessionId data)})
+   :queue-session-id (:sessionId data)})
 
 (s/defn parse-system-message :- c.schema/SystemMessage
   [data :- s/Any
@@ -178,25 +179,25 @@
    line :- s/Str]
   {:typename "SystemMessage"
    :id (c.util/encode-id "Message" (str project-id "/" session-id "/" idx))
-   :projectId project-id
-   :sessionId session-id
-   :messageId message-id
-   :rawMessage line
-   :parentUuid (:parentUuid data)
-   :logicalParentUuid (:logicalParentUuid data)
-   :isSidechain (boolean (:isSidechain data))
-   :userType (:userType data)
+   :project-id project-id
+   :session-id session-id
+   :message-id message-id
+   :raw-message line
+   :parent-uuid (:parentUuid data)
+   :logical-parent-uuid (:logicalParentUuid data)
+   :is-sidechain (boolean (:isSidechain data))
+   :user-type (:userType data)
    :cwd (:cwd data)
    :version (:version data)
-   :gitBranch (:gitBranch data)
+   :git-branch (:gitBranch data)
    :subtype (:subtype data)
    :content (:content data)
-   :isMeta (boolean (:isMeta data))
+   :is-meta (boolean (:isMeta data))
    :timestamp (:timestamp data)
    :level (:level data)
-   :compactMetadata (when-let [cm (:compactMetadata data)]
-                      {:trigger (:trigger cm)
-                       :preTokens (:preTokens cm)})})
+   :compact-metadata (when-let [cm (:compactMetadata data)]
+                       {:trigger (:trigger cm)
+                        :preTokens (:preTokens cm)})})
 
 (s/defn parse-summary-message :- c.schema/SummaryMessage
   [data :- s/Any
@@ -207,12 +208,12 @@
    line :- s/Str]
   {:typename "SummaryMessage"
    :id (c.util/encode-id "Message" (str project-id "/" session-id "/" idx))
-   :projectId project-id
-   :sessionId session-id
-   :messageId message-id
-   :rawMessage line
+   :project-id project-id
+   :session-id session-id
+   :message-id message-id
+   :raw-message line
    :summary (:summary data)
-   :leafUuid (:leafUuid data)})
+   :leaf-uuid (:leafUuid data)})
 
 (s/defn parse-unknown-message :- c.schema/UnknownMessage
   [project-id :- c.schema/ProjectId
@@ -222,10 +223,10 @@
    line :- s/Str]
   {:typename "UnknownMessage"
    :id (c.util/encode-id "Message" (str project-id "/" session-id "/" idx))
-   :projectId project-id
-   :sessionId session-id
-   :messageId message-id
-   :rawMessage line})
+   :project-id project-id
+   :session-id session-id
+   :message-id message-id
+   :raw-message line})
 
 (s/defn parse-broken-message :- c.schema/BrokenMessage
   [project-id :- c.schema/ProjectId
@@ -234,10 +235,10 @@
    line :- s/Str]
   {:typename "BrokenMessage"
    :id (c.util/encode-id "Message" (str project-id "/" session-id "/" idx))
-   :projectId project-id
-   :sessionId session-id
-   :messageId (str idx)
-   :rawMessage line})
+   :project-id project-id
+   :session-id session-id
+   :message-id (str idx)
+   :raw-message line})
 
 (s/defn parse-message :- c.schema/Message
   [data :- s/Any
