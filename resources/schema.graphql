@@ -58,7 +58,7 @@ type AssistantMessage implements Node & Message {
   isSidechain: Boolean!
   message: AssistantMessageMessage!
   parentUuid: String
-  requestId: String!
+  requestId: String
   timestamp: String!
   userType: String!
   version: String!

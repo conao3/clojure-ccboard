@@ -622,8 +622,10 @@
           is-edit? (= "Edit" tool-name)
           result-content (:content result)
           tool-use-result (:tool-use-result result)
-          result-summary (when (and result-content (not is-edit?))
-                           (let [s (str result-content)]
+          result-display (when result-content
+                           (c.lib/tool-result-display-text (str result-content)))
+          result-summary (when (and result-display (not is-edit?))
+                           (let [s result-display]
                              (if (> (count s) 60) (str (subs s 0 60) "...") s)))]
       [:div.flex.min-w-0.flex-col.gap-1
        [:div.flex.min-w-0.items-baseline.gap-2
@@ -639,7 +641,7 @@
                                                  :text-gray-400 (not result)})} "Result"]
          (if result
            (when result-summary
-             [:div.truncate.font-mono.text-xs.text-gray-600 {:title (str result-content)} result-summary])
+             [:div.truncate.font-mono.text-xs.text-gray-600 {:title result-display} result-summary])
            [:div.text-xs.text-gray-400 "not found"])
          [:div.flex-1]
          (when (:source-message-id result)

@@ -1,6 +1,11 @@
 (ns conao3.ccboard.backend.core-test
   (:require
-   [cljs.test :refer [deftest is testing]]
+   ["@apollo/server" :as apollo]
+   ["express" :as express]
+   ["node:fs" :as fs]
+   ["node:os" :as os]
+   ["node:path" :as path]
+   [cljs.test :refer [async deftest is testing]]
    [conao3.ccboard.backend.core :as c.backend]
    [conao3.ccboard.lib :as c.lib]
    [conao3.ccboard.util :as c.util]))
@@ -46,3 +51,70 @@
       (let [cache-creation (resolve-field "AssistantMessageUsage" (aget message "usage") :cache_creation)]
         (doseq [field [:ephemeral_5m_input_tokens :ephemeral_1h_input_tokens]]
           (is (= (get-in usage [:cache_creation field]) (resolve-field "CacheCreation" cache-creation field))))))))
+
+(defn- make-temp-dir [prefix]
+  (.mkdtempSync fs (.join path (.tmpdir os) prefix)))
+
+(deftest assistant-message-without-request-id-test
+  (testing "a query selecting requestId returns null for an assistant line without requestId"
+    (async done
+      (let [home (make-temp-dir "ccboard-home-")
+            original-home (.. js/process -env -HOME)
+            project-dir (.join path home ".claude" "projects" "proj")
+            line (js/JSON.stringify
+                  (clj->js {:type "assistant"
+                            :uuid "a1"
+                            :sessionId "sess"
+                            :timestamp "2024-01-01T00:00:00Z"
+                            :cwd "/tmp"
+                            :userType "external"
+                            :version "1.0.0"
+                            :message {:role "assistant"
+                                      :content [{:type "text" :text "hi"}]
+                                      :usage {:input_tokens 1 :output_tokens 2}}}))
+            server (apollo/ApolloServer.
+                    #js {:typeDefs (.readFileSync fs "resources/schema.graphql" "utf-8")
+                         :resolvers (clj->js c.backend/resolvers)})
+            cleanup (fn []
+                      (aset (.-env js/process) "HOME" original-home)
+                      (.rmSync fs home #js {:recursive true :force true})
+                      (done))]
+        (.mkdirSync fs project-dir #js {:recursive true})
+        (.writeFileSync fs (.join path project-dir "sess.jsonl") (str line "\n"))
+        (aset (.-env js/process) "HOME" home)
+        (-> (.executeOperation server
+                               #js {:query "query ($id: ID!) { node(id: $id) { __typename ... on AssistantMessage { requestId } } }"
+                                    :variables #js {:id (c.util/encode-id "Message" "proj/sess/0")}})
+            (.then (fn [^js response]
+                     (let [result (.. response -body -singleResult)]
+                       (is (nil? (.-errors result)))
+                       (is (= "AssistantMessage" (.. result -data -node -__typename)))
+                       (is (nil? (.. result -data -node -requestId))))))
+            (.catch (fn [e] (is (nil? e))))
+            (.finally cleanup))))))
+
+(deftest spa-fallback-under-dot-directory-test
+  (testing "serves index.html for a non-API route when public-dir is below a dot-directory"
+    (async done
+      (let [parent (.join path (make-temp-dir "ccboard-spa-") ".ccboard-test")
+            public-dir (.join path parent "public")
+            index-html "<!doctype html><title>ccboard</title>"
+            app (express)]
+        (.mkdirSync fs public-dir #js {:recursive true})
+        (.writeFileSync fs (.join path public-dir "index.html") index-html)
+        (.get app "{*path}" (c.backend/spa-fallback-handler public-dir))
+        (let [server (.listen app 0 "127.0.0.1")
+              cleanup (fn []
+                        (.close server)
+                        (.rmSync fs (.dirname path parent) #js {:recursive true :force true})
+                        (done))]
+          (.on server "listening"
+               (fn []
+                 (let [port (.-port (.address server))]
+                   (-> (js/fetch (str "http://127.0.0.1:" port "/projects/x/sessions/y"))
+                       (.then (fn [^js response]
+                                (is (= 200 (.-status response)))
+                                (.text response)))
+                       (.then (fn [body] (is (= index-html body))))
+                       (.catch (fn [e] (is (nil? e))))
+                       (.finally cleanup))))))))))

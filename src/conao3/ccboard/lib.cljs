@@ -3,6 +3,7 @@
    [clojure.string :as str]
    [conao3.ccboard.schema :as c.schema]
    [conao3.ccboard.util :as c.util]
+   [goog.object :as gobj]
    [schema.core :as s]))
 
 (when goog.DEBUG
@@ -16,16 +17,28 @@
    :newLines (:newLines hunk)
    :lines (vec (:lines hunk))})
 
+(defn ^:private string-or-nil [x]
+  (when (string? x) x))
+
+(defn ^:private well-formed-hunk? [hunk]
+  (and (map? hunk)
+       (nil? (s/check c.schema/StructuredPatchHunk
+                      (select-keys hunk [:oldStart :oldLines :newStart :newLines :lines])))))
+
 (s/defn ^:private parse-tool-use-result :- (s/maybe c.schema/ToolUseResult)
-  [tool-use-result :- s/Any]
-  (when tool-use-result
-    {:type (:type tool-use-result)
-     :filePath (:filePath tool-use-result)
-     :oldString (:oldString tool-use-result)
-     :newString (:newString tool-use-result)
-     :content (:content tool-use-result)
-     :structuredPatch (when-let [sp (:structuredPatch tool-use-result)]
-                        (mapv parse-structured-patch-hunk sp))}))
+  [tool-use-result :- s/Any
+   stringify-fn :- s/Any]
+  (when (map? tool-use-result)
+    (let [{:keys [content structuredPatch]} tool-use-result]
+      {:type (string-or-nil (:type tool-use-result))
+       :filePath (string-or-nil (:filePath tool-use-result))
+       :oldString (string-or-nil (:oldString tool-use-result))
+       :newString (string-or-nil (:newString tool-use-result))
+       :content (when content
+                  (if (string? content) content (stringify-fn content)))
+       :structuredPatch (when (and (sequential? structuredPatch)
+                                   (every? well-formed-hunk? structuredPatch))
+                          (mapv parse-structured-patch-hunk structuredPatch))})))
 
 (s/defn ^:private parse-user-content-block :- c.schema/UserContentBlock
   [block :- s/Any
@@ -39,7 +52,7 @@
      :content (when-let [c (:content block)]
                 (if (string? c) c (stringify-fn c)))
      :toolUseResult (when (= "tool_result" (:type block))
-                      (parse-tool-use-result tool-use-result))}))
+                      (parse-tool-use-result tool-use-result stringify-fn))}))
 
 (s/defn ^:private parse-user-content :- [c.schema/UserContentBlock]
   [content :- s/Any
@@ -311,3 +324,21 @@
        (mapcat #(get-in % [:assistant-message :content]))
        (filter #(= "tool_use" (:type %)))
        count))
+
+(defn ^:private text-item? [item]
+  (and (some? item)
+       (= "text" (gobj/get item "type"))
+       (string? (gobj/get item "text"))))
+
+(s/defn tool-result-display-text :- (s/maybe s/Str)
+  "Display text for a tool_result content string. A JSON array with at least
+  one text item shows the text of its text items, followed by the other items
+  in JSON form; any other content is returned unchanged."
+  [content :- (s/maybe s/Str)]
+  (let [items (when content
+                (try (js/JSON.parse content) (catch :default _ nil)))]
+    (if (and (array? items) (some text-item? items))
+      (->> (concat (keep #(when (text-item? %) (gobj/get % "text")) items)
+                   (keep #(when-not (text-item? %) (js/JSON.stringify %)) items))
+           (str/join "\n"))
+      content)))
