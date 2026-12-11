@@ -2,7 +2,10 @@
   (:require
    [cljs.test :refer [deftest is testing]]
    [conao3.ccboard.lib :as c.lib]
-   [conao3.ccboard.util :as c.util]))
+   [conao3.ccboard.util :as c.util]
+   [schema.core :as s]))
+
+(s/set-fn-validation! true)
 
 (defn stringify [x]
   (js/JSON.stringify (clj->js x)))
@@ -301,3 +304,69 @@
 (deftest count-tool-calls-test
   (testing "counts the tool use blocks of assistant messages"
     (is (= 1 (c.lib/count-tool-calls queried-messages)))))
+
+(defn- parse-line [line]
+  (c.lib/parse-message (js->clj (js/JSON.parse line) :keywordize-keys true)
+                       "proj" "sess" "msg-id" 0 line stringify))
+
+(def ^:private sub-agent-tool-result-line
+  "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}]},\"toolUseResult\":{\"status\":\"completed\",\"prompt\":\"...\",\"agentId\":\"a1\",\"content\":[{\"type\":\"text\",\"text\":\"done\"}],\"totalDurationMs\":1200,\"totalTokens\":3400,\"totalToolUseCount\":5,\"usage\":{\"input_tokens\":10}}}")
+
+(deftest parse-tool-use-result-non-string-fields-test
+  (testing "a sub-agent tool result object parses as a user message"
+    (let [result (parse-line sub-agent-tool-result-line)
+          tool-use-result (-> result :message :content first :toolUseResult)]
+      (is (= "UserMessage" (:typename result)))
+      (is (string? (:content tool-use-result)))
+      (is (= [{:type "text" :text "done"}]
+             (js->clj (js/JSON.parse (:content tool-use-result)) :keywordize-keys true)))
+      (is (= #{:type :filePath :oldString :newString :content :structuredPatch}
+             (set (keys tool-use-result))))))
+  (testing "a string toolUseResult parses as a user message without a tool-use result"
+    (let [line (stringify {:type "user"
+                           :message {:role "user"
+                                     :content [{:type "tool_result"
+                                                :tool_use_id "toolu_1"
+                                                :content "Error: failed"}]}
+                           :toolUseResult "Error: failed"})
+          result (parse-line line)]
+      (is (= "UserMessage" (:typename result)))
+      (is (nil? (-> result :message :content first :toolUseResult)))))
+  (testing "non-string scalar fields and malformed structured patches become nil"
+    (let [line (stringify {:type "user"
+                           :message {:role "user"
+                                     :content [{:type "tool_result" :tool_use_id "toolu_1" :content "ok"}]}
+                           :toolUseResult {:type 1
+                                           :filePath {:a 1}
+                                           :oldString ["x"]
+                                           :newString true
+                                           :content "text"
+                                           :structuredPatch [{:oldStart "1"}]}})
+          tool-use-result (-> (parse-line line) :message :content first :toolUseResult)]
+      (is (= {:type nil :filePath nil :oldString nil :newString nil
+              :content "text" :structuredPatch nil}
+             tool-use-result))))
+  (testing "a well-formed structured patch is kept"
+    (let [hunk {:oldStart 1 :oldLines 1 :newStart 1 :newLines 1 :lines ["-a" "+b"]}
+          line (stringify {:type "user"
+                           :message {:role "user"
+                                     :content [{:type "tool_result" :tool_use_id "toolu_1" :content "ok"}]}
+                           :toolUseResult {:type "update" :filePath "/a" :structuredPatch [hunk]}})
+          tool-use-result (-> (parse-line line) :message :content first :toolUseResult)]
+      (is (= [hunk] (:structuredPatch tool-use-result))))))
+
+(deftest tool-result-display-text-test
+  (testing "text-only array shows the joined text"
+    (is (= "first\nsecond"
+           (c.lib/tool-result-display-text
+            (stringify [{:type "text" :text "first"} {:type "text" :text "second"}])))))
+  (testing "text plus image shows the text followed by the image in JSON form"
+    (let [image {:type "image" :source {:type "base64" :media_type "image/png" :data "AAAA"}}]
+      (is (= (str "caption\n" (stringify image))
+             (c.lib/tool-result-display-text
+              (stringify [{:type "text" :text "caption"} image]))))))
+  (testing "image-only array keeps its JSON form"
+    (let [content (stringify [{:type "image" :source {:type "base64" :media_type "image/png" :data "AAAA"}}])]
+      (is (= content (c.lib/tool-result-display-text content)))))
+  (testing "plain string stays unchanged"
+    (is (= "plain output" (c.lib/tool-result-display-text "plain output")))))
