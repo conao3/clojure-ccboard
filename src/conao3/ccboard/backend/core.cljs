@@ -174,6 +174,10 @@
                                                       "service_tier"])
    "CacheCreation" (camel-case-key-resolvers ["ephemeral_5m_input_tokens" "ephemeral_1h_input_tokens"])})
 
+(defn spa-fallback-handler [public-dir]
+  (fn [_req ^js res]
+    (.sendFile res "index.html" #js {:root public-dir})))
+
 (defn ^:private get-public-dir []
   ;; In release mode, static files are at ../public relative to this script
   (.join path js/__dirname ".." "public"))
@@ -200,8 +204,7 @@
                      (.use app (express/static public-dir))
                      ;; Serve index.html for all non-API routes (SPA support)
                      ;; Express 5 requires named wildcard parameter
-                     (.get app "{*path}" (fn [_req ^js res]
-                                           (.sendFile res (.join path public-dir "index.html"))))))
+                     (.get app "{*path}" (spa-fallback-handler public-dir))))
                  (let [server (.listen app port)]
                    (reset! server-state {:server server :api-server api-server :admin-server admin-server})
                    (if goog.DEBUG
