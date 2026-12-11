@@ -63,11 +63,13 @@ test-frontend:
 
 .PHONY: test-backend
 test-backend:
-	pnpm exec shadow-cljs compile test-backend
+	pnpm exec shadow-cljs compile test-backend --config-merge '{:autorun false}'
+	node target/test/backend/test.js
 
 .PHONY: test-lib
 test-lib:
-	pnpm exec shadow-cljs compile test-lib
+	pnpm exec shadow-cljs compile test-lib --config-merge '{:autorun false}'
+	node target/test/lib/test.js
 
 .PHONY: test
 test:
@@ -106,6 +108,8 @@ ci-frontend:
 ci-integration:
 	${MAKE} ci-frontend
 	${MAKE} validate-graphql
+	${MAKE} test-lib
+	${MAKE} test-backend
 
 .PHONY: clean
 clean:
