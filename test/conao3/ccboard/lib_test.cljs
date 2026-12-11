@@ -301,6 +301,3 @@
 (deftest count-tool-calls-test
   (testing "counts the tool use blocks of assistant messages"
     (is (= 1 (c.lib/count-tool-calls queried-messages)))))
-
-(deftest deliberately-failing-test
-  (is (= 1 2)))
