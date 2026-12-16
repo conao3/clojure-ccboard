@@ -8,7 +8,7 @@
   :unsorted-required-namespaces {:level :error}
   :unsorted-imports {:level :error}
   :reduce-without-init {:level :error}
-  :refer {:level :error :exclude [portfolio.reagent-18]}
+  :refer {:level :error :exclude [cljs.test portfolio.reagent-18]}
   :if-nil-return {:level :error}
   :case-symbol-test {:level :error}
   :redundant-nested-call {:level :error}

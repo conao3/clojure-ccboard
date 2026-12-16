@@ -28,24 +28,39 @@
 (defn ^:private projects-dir []
   (.join path (.homedir os) ".claude" "projects"))
 
+(defn- missing-file? [^js error]
+  (contains? #{"ENOENT" "ENOTDIR" "EISDIR"} (.-code error)))
+
 (defn ^:private read-claude-json []
   (let [claude-json-path (.join path (.homedir os) ".claude.json")]
-    (-> (.readFileSync fs claude-json-path "utf-8")
-        (js/JSON.parse)
-        (js->clj :keywordize-keys true))))
+    (try
+      (-> (.readFileSync fs claude-json-path "utf-8")
+          (js/JSON.parse)
+          (js->clj :keywordize-keys true))
+      (catch :default e
+        (if (= "ENOENT" (.-code e))
+          {:projects {}}
+          (throw e))))))
+
+(defn- session-path [project-id session-id]
+  (.join path (projects-dir) project-id (str session-id ".jsonl")))
+
+(defn- read-session [project-id session-id]
+  (try
+    (let [stat (.statSync fs (session-path project-id session-id))]
+      (when (.isFile stat)
+        (c.lib/make-session project-id session-id (.toISOString (.-birthtime stat)))))
+    (catch :default e
+      (when-not (missing-file? e)
+        (throw e)))))
 
 (defn ^:private list-sessions [project-id]
   (let [project-dir (.join path (projects-dir) project-id)
         files (try (js->clj (.readdirSync fs project-dir)) (catch :default _ []))]
     (->> files
          (filter #(and (str/ends-with? % ".jsonl") (not (str/starts-with? % "agent-"))))
-         (map (fn [filename]
-                (let [session-id (str/replace filename ".jsonl" "")
-                      file-path (.join path project-dir filename)
-                      stat (.statSync fs file-path)
-                      created-at (.toISOString (.-birthtime stat))]
-                  (c.lib/make-session project-id session-id created-at))))
-         (sort-by :createdAt)
+         (keep #(read-session project-id (subs % 0 (- (count %) 6))))
+         (sort-by (juxt :createdAt :sessionId))
          reverse
          vec)))
 
@@ -60,37 +75,66 @@
     (catch :default _e
       (c.lib/parse-broken-message project-id session-id idx line))))
 
-(defn ^:private read-lines-paginated [file-path skip take-n]
-  (js/Promise.
-   (fn [resolve-fn _reject]
-     (if-not (.existsSync fs file-path)
-       (resolve-fn {:lines [] :has-more false :start-idx 0})
-       (let [lines (atom [])
-             current-idx (atom 0)
-             has-more (atom false)
+(defn ^:private read-lines-paginated [file-path {:keys [first-n after-cursor last-n before-cursor]}]
+  (let [after-idx (c.util/decode-cursor after-cursor)
+        before-idx (c.util/decode-cursor before-cursor)
+        backward? (and (nil? first-n) (some? last-n))
+        limit (max 0 (or first-n last-n 20))]
+    (js/Promise.
+     (fn [resolve-fn reject]
+       (let [idx (atom 0)
+             rows (atom [])
+             next-slot (atom 0)
+             has-previous? (atom false)
+             has-next? (atom false)
+             stopped? (atom false)
              stream (.createReadStream fs file-path #js {:encoding "utf-8"})
-             rl (.createInterface readline #js {:input stream :crlfDelay js/Infinity})]
+             rl (.createInterface readline #js {:input stream :crlfDelay js/Infinity})
+             stop! (fn []
+                     (reset! stopped? true)
+                     (.close rl)
+                     (.destroy stream))]
          (.on rl "line"
               (fn [line]
-                (when (not= "" line)
-                  (cond
-                    (< @current-idx skip)
-                    nil
+                ;; Count only nonempty records, including malformed JSON, so
+                ;; connection cursors and message IDs address the same records.
+                (when (and (not @stopped?) (not= "" line))
+                  (let [i @idx]
+                    (swap! idx inc)
+                    (cond
+                      (and after-idx (<= i after-idx))
+                      (reset! has-previous? true)
 
-                    (< (count @lines) take-n)
-                    (swap! lines conj line)
+                      (and before-idx (>= i before-idx))
+                      (do (reset! has-next? true) (stop!))
 
-                    :else
-                    (do
-                      (reset! has-more true)
-                      (.close rl)
-                      (.destroy stream)))
-                  (swap! current-idx inc))))
+                      (< (count @rows) limit)
+                      (swap! rows conj [i line])
+
+                      backward?
+                      (do
+                        (reset! has-previous? true)
+                        ;; Keep only the requested tail, even for large transcripts.
+                        (when (pos? limit)
+                          (swap! rows assoc @next-slot [i line])
+                          (swap! next-slot #(mod (inc %) limit))))
+
+                      :else
+                      (do (reset! has-next? true) (stop!)))))))
+         (.on rl "error"
+              (fn [e]
+                (when-not (missing-file? e)
+                  (reject e))
+                (stop!)))
          (.on rl "close"
               (fn []
-                (resolve-fn {:lines @lines
-                          :has-more @has-more
-                          :start-idx skip}))))))))
+                (let [slot @next-slot
+                      ordered (if (pos? slot)
+                                (into (subvec @rows slot) (subvec @rows 0 slot))
+                                @rows)]
+                  (resolve-fn {:rows ordered
+                               :has-next? @has-next?
+                               :has-previous? @has-previous?})))))))))
 
 (defn ^:private js-args->pagination-args [^js args]
   {:first-n (.-first args)
@@ -98,23 +142,39 @@
    :last-n (.-last args)
    :before-cursor (.-before args)})
 
+(defn- read-message [project-id session-id idx]
+  (let [args {:first-n 1
+              :after-cursor (when (pos? idx) (c.util/encode-cursor (dec idx)))}]
+    (-> (read-lines-paginated (session-path project-id session-id) args)
+        (.then (fn [{:keys [rows]}]
+                 (when-let [[_ line] (first rows)]
+                   (parse-message-line project-id session-id idx line)))))))
+
 (defn ^:private node-resolver [^js args]
   (let [{:keys [node-type raw-id]} (c.util/decode-id (.-id args))]
     (case node-type
       "Project" (c.lib/find-project-by-id (list-projects) raw-id)
-      "Session" (let [[project-id session-id] (str/split raw-id #"/")
-                      file-path (.join path (projects-dir) project-id (str session-id ".jsonl"))]
-                  (when (.existsSync fs file-path)
-                    (let [stat (.statSync fs file-path)]
-                      (c.lib/make-session project-id session-id (.toISOString (.-birthtime stat))))))
-      "Message" (let [[project-id session-id idx-str] (str/split raw-id #"/")
-                      idx (js/parseInt idx-str 10)
-                      file-path (.join path (projects-dir) project-id (str session-id ".jsonl"))
-                      content (try (.readFileSync fs file-path "utf-8") (catch :default _ ""))
-                      lines (->> (str/split content #"\n") (filter #(not= "" %)))]
-                  (when (< idx (count lines))
-                    (parse-message-line project-id session-id idx (nth lines idx))))
+      "Session" (let [[project-id session-id :as parts] (str/split raw-id #"/" -1)]
+                  (when (and (= 2 (count parts)) (seq project-id) (seq session-id))
+                    (read-session project-id session-id)))
+      "Message" (let [[project-id session-id idx-str :as parts] (str/split raw-id #"/" -1)]
+                  (when (and (= 3 (count parts)) (seq project-id) (seq session-id))
+                    (when-let [idx (c.util/parse-index idx-str)]
+                      (read-message project-id session-id idx))))
       nil)))
+
+(defn- node->js [node]
+  (-> node c.util/->camelCaseKeywordMap clj->js))
+
+(defn- messages-page [project-id session-id {:keys [rows has-next? has-previous?]}]
+  {:edges (mapv (fn [[idx line]]
+                  {:cursor (c.util/encode-cursor idx)
+                   :node (parse-message-line project-id session-id idx line)})
+                rows)
+   :pageInfo {:hasNextPage has-next?
+              :hasPreviousPage has-previous?
+              :startCursor (some-> rows first first c.util/encode-cursor)
+              :endCursor (some-> rows peek first c.util/encode-cursor)}})
 
 (defn ^:private camel-case-key-resolvers [fields]
   (->> fields
@@ -128,9 +188,11 @@
                              (c.util/paginate (js-args->pagination-args args))
                              c.util/->camelCaseKeywordMap
                              clj->js))
-            "node" (fn [_ args] (-> (node-resolver args)
-                                    c.util/->camelCaseKeywordMap
-                                    clj->js))}
+            "node" (fn [_ args]
+                     (let [node (node-resolver args)]
+                       (if (instance? js/Promise node)
+                         (.then node node->js)
+                         (node->js node))))}
    "Node" {"__resolveType" (fn [obj] (aget obj "typename"))}
    "Project" {"sessions"
               (fn [parent ^js args]
@@ -139,29 +201,12 @@
                     c.util/->camelCaseKeywordMap
                     clj->js))}
    "Session" {"messages"
-              (fn [parent ^js args]
+              (fn [parent args]
                 (let [project-id (aget parent "projectId")
-                      session-id (aget parent "sessionId")
-                      file-path (.join path (projects-dir) project-id (str session-id ".jsonl"))
-                      {:keys [first-n after-cursor]} (js-args->pagination-args args)
-                      skip (or (c.util/decode-cursor after-cursor) -1)
-                      take-n (or first-n 20)]
-                  (-> (read-lines-paginated file-path (inc skip) take-n)
-                      (.then (fn [{:keys [lines has-more start-idx]}]
-                               (let [items (->> lines
-                                                (map-indexed (fn [i line]
-                                                               (parse-message-line project-id session-id (+ start-idx i) line)))
-                                                vec)]
-                                 (-> {:edges (map-indexed (fn [i item]
-                                                                 {:cursor (c.util/encode-cursor (+ start-idx i))
-                                                                  :node item})
-                                                               items)
-                                           :pageInfo {:hasNextPage has-more
-                                                      :hasPreviousPage (> start-idx 0)
-                                                      :startCursor (when (seq items) (c.util/encode-cursor start-idx))
-                                                      :endCursor (when (seq items) (c.util/encode-cursor (+ start-idx (dec (count items)))))}}
-                                     c.util/->camelCaseKeywordMap
-                                     clj->js)))))))}
+                      session-id (aget parent "sessionId")]
+                  (-> (read-lines-paginated (session-path project-id session-id)
+                                            (js-args->pagination-args args))
+                      (.then #(node->js (messages-page project-id session-id %))))))}
    "Message" {"__resolveType" (fn [obj] (aget obj "typename"))}
    "UserMessageContent" (camel-case-key-resolvers ["tool_use_id"])
    "AssistantMessageContent" (camel-case-key-resolvers ["tool_use_id"])

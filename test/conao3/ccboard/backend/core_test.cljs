@@ -118,3 +118,139 @@
                        (.then (fn [body] (is (= index-html body))))
                        (.catch (fn [e] (is (nil? e))))
                        (.finally cleanup))))))))))
+
+(defn- synthetic-home [prefix test-fn done]
+  (let [home (make-temp-dir prefix)
+        env (.-env js/process)
+        original-home (aget env "HOME")]
+    (aset env "HOME" home)
+    (-> (js/Promise.resolve nil)
+        (.then #(test-fn home))
+        (.catch (fn [error] (is (nil? error) (str error))))
+        (.finally (fn []
+                    (if (some? original-home)
+                      (aset env "HOME" original-home)
+                      (js-delete env "HOME"))
+                    (.rmSync fs home #js {:recursive true :force true})
+                    (done))))))
+
+(defn- graphql-test-server []
+  (apollo/ApolloServer.
+   #js {:typeDefs (.readFileSync fs "resources/schema.graphql" "utf-8")
+        :resolvers (clj->js c.backend/resolvers)}))
+
+(defn- graphql-data [^js server query variables]
+  (-> (.executeOperation server #js {:query query :variables (clj->js variables)})
+      (.then (fn [^js response]
+               ;; GraphQL uses null-prototype objects for execution data.
+               (let [result (-> (.. response -body -singleResult)
+                                js/JSON.stringify
+                                js/JSON.parse
+                                (js->clj :keywordize-keys true))]
+                 (is (empty? (:errors result)) (pr-str (mapv :message (:errors result))))
+                 (:data result))))))
+
+(def ^:private message-page-query
+  "query ($id: ID!, $first: Int, $after: String, $last: Int, $before: String) {
+    node(id: $id) { ... on Session {
+      messages(first: $first, after: $after, last: $last, before: $before) {
+        edges { cursor node { id messageId rawMessage __typename } }
+        pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
+      }
+    } }
+  }")
+
+(def ^:private message-node-query
+  "query ($id: ID!) { node(id: $id) { ... on Message { id messageId rawMessage __typename } } }")
+
+(deftest message-pagination-and-lookup-test
+  (async done
+    (synthetic-home
+     "ccboard-messages-"
+     (fn [home]
+       (let [project-dir (.join path home ".claude" "projects" "proj")
+             server (graphql-test-server)
+             session-id (c.util/encode-id "Session" "proj/sess")
+             cursor c.util/encode-cursor
+             cases [[{} ["a" "1" "c" "d" "e" "f" "g"] [false false]]
+                    [{:first 2 :after (cursor 2)} ["d" "e"] [true true]]
+                    [{:last 3} ["e" "f" "g"] [false true]]
+                    [{:last 2 :before (cursor 4) :after (cursor 0)} ["c" "d"] [true true]]
+                    [{:before (cursor 2)} ["a" "1"] [true false]]
+                    [{:first 1 :last 3} ["a"] [true false]]
+                    [{:after "!" :first 1} ["a"] [true false]]
+                    [{:before (cursor 0)} [] [true false]]
+                    [{:after (cursor 100)} [] [false true]]
+                    [{:first 0} [] [true false]]
+                    [{:last -1} [] [false true]]]]
+         (.mkdirSync fs project-dir #js {:recursive true})
+         (.writeFileSync fs (.join path project-dir "sess.jsonl")
+                         (str "{\"uuid\":\"a\"}\r\n\r\ninvalid JSON\r\n"
+                              "{\"uuid\":\"c\"}\r\n{\"uuid\":\"d\"}\r\n{\"uuid\":\"e\"}\r\n"
+                              "{\"uuid\":\"f\"}\r\n{\"uuid\":\"g\"}"))
+         (-> (reduce
+              (fn [result [opts expected-ids [has-next? has-previous?]]]
+                (.then result
+                       (fn []
+                         (-> (graphql-data server message-page-query (assoc opts :id session-id))
+                             (.then
+                              (fn [data]
+                                (let [{:keys [edges pageInfo]} (get-in data [:node :messages])]
+                                  (is (= expected-ids (mapv (comp :messageId :node) edges)) (pr-str opts))
+                                  (is (= {:hasNextPage has-next?
+                                          :hasPreviousPage has-previous?
+                                          :startCursor (:cursor (first edges))
+                                          :endCursor (:cursor (peek edges))}
+                                         pageInfo)
+                                      (pr-str opts))
+                                  (when (empty? opts)
+                                    (let [broken (-> edges second :node)]
+                                      (is (= "BrokenMessage" (:__typename broken)))
+                                      (is (= "invalid JSON" (:rawMessage broken)))
+                                      (is (= (cursor 1) (:cursor (second edges))))
+                                      (-> (graphql-data server message-node-query {:id (:id broken)})
+                                          (.then #(is (= broken (:node %))))))))))))))
+              (js/Promise.resolve nil)
+              cases)
+             (.then (fn []
+                      (let [ids ["!" (c.util/encode-id "Message" "proj/sess/2x")
+                                 (c.util/encode-id "Message" "proj/sess/100")
+                                 (c.util/encode-id "Message" "proj/absent/0")]]
+                        (js/Promise.all
+                         (into-array (map (fn [id]
+                                            (-> (graphql-data server message-node-query {:id id})
+                                                (.then #(is (nil? (:node %)) id))))
+                                          ids)))))))))
+     done)))
+
+(deftest session-discovery-test
+  (async done
+    (synthetic-home
+     "ccboard-sessions-"
+     (fn [home]
+       (let [server (graphql-test-server)
+             query "{ projects { edges { node { name sessions { edges { node { sessionId } } } } } } }"
+             project-dir (.join path home ".claude" "projects" "local:demo")]
+         (-> (graphql-data server query {})
+             (.then (fn [data]
+                      (is (= [] (get-in data [:projects :edges])))
+                      (.mkdirSync fs (.join path project-dir "folder.jsonl") #js {:recursive true})
+                      (.writeFileSync fs (.join path project-dir "agent-ignored.jsonl") "")
+                      (.writeFileSync fs (.join path project-dir "middle.jsonl.part.jsonl") "")
+                      (.writeFileSync fs (.join path home ".claude.json")
+                                      "{\"projects\":{\"local:demo\":{}}}")
+                      (graphql-data server query {})))
+             (.then (fn [data]
+                      (let [project (get-in data [:projects :edges 0 :node])]
+                        (is (= "local:demo" (:name project)))
+                        (is (= ["middle.jsonl.part"]
+                               (mapv #(get-in % [:node :sessionId]) (get-in project [:sessions :edges])))))))
+             (.then (fn []
+                      (let [resolve-messages (get-in c.backend/resolvers ["Session" "messages"])]
+                        (-> (resolve-messages #js {:projectId "local:demo" :sessionId "folder"} #js {})
+                            (.then (fn [page]
+                                     (is (= {:edges [] :pageInfo {:hasNextPage false
+                                                                 :hasPreviousPage false
+                                                                 :startCursor nil :endCursor nil}}
+                                            (js->clj page :keywordize-keys true))))))))))))
+     done)))

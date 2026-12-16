@@ -27,9 +27,15 @@
 (defn encode-id [node-type raw-id]
   (js/btoa (str node-type ":" raw-id)))
 
+(defn- decode-base64 [value]
+  (when (string? value)
+    (try (js/atob value) (catch :default _ nil))))
+
 (defn decode-id [id]
-  (let [[node-type raw-id] (str/split (js/atob id) #":")]
-    {:node-type node-type :raw-id raw-id}))
+  (when-let [decoded (decode-base64 id)]
+    (let [[node-type raw-id] (str/split decoded #":" 2)]
+      (when (and (not-empty node-type) (not-empty raw-id))
+        {:node-type node-type :raw-id raw-id}))))
 
 (defn path->slug [p]
   (str/replace p "/" "-"))
@@ -37,11 +43,16 @@
 (defn encode-cursor [idx]
   (js/btoa (str "cursor:" idx)))
 
+(defn parse-index [value]
+  (when (and (string? value) (re-matches #"[0-9]+" value))
+    (let [idx (js/Number value)]
+      (when (js/Number.isSafeInteger idx)
+        idx))))
+
 (defn decode-cursor [cursor]
-  (when cursor
-    (let [decoded (js/atob cursor)]
-      (when (and decoded (.startsWith decoded "cursor:"))
-        (js/parseInt (subs decoded 7))))))
+  (when-let [decoded (decode-base64 cursor)]
+    (when (str/starts-with? decoded "cursor:")
+      (parse-index (subs decoded 7)))))
 
 (defn find-cursor-idx [items cursor]
   (when cursor
@@ -55,7 +66,7 @@
         before-idx (find-cursor-idx all-items before-cursor)
         filtered-items (cond
                          (and after-idx before-idx)
-                         (subvec all-items (inc after-idx) before-idx)
+                         (subvec all-items (inc after-idx) (max (inc after-idx) before-idx))
 
                          after-idx
                          (subvec all-items (inc after-idx))
@@ -83,18 +94,13 @@
   (let [total-count (count lines)
         after-idx (decode-cursor after-cursor)
         before-idx (decode-cursor before-cursor)
-        start-idx (cond
-                    (and after-idx before-idx) (inc after-idx)
-                    after-idx (inc after-idx)
-                    :else 0)
-        end-idx (cond
-                  (and after-idx before-idx) (min before-idx total-count)
-                  before-idx (min before-idx total-count)
-                  :else total-count)
+        start-idx (if after-idx (min (inc after-idx) total-count) 0)
+        end-idx (if before-idx (max start-idx (min before-idx total-count)) total-count)
         filtered-count (- end-idx start-idx)
         [take-start take-count] (cond
-                                  first-n [start-idx (min first-n filtered-count)]
-                                  last-n [(max start-idx (- end-idx last-n)) (min last-n filtered-count)]
+                                  first-n [start-idx (min (max 0 first-n) filtered-count)]
+                                  last-n [(max start-idx (- end-idx (max 0 last-n)))
+                                          (min (max 0 last-n) filtered-count)]
                                   :else [start-idx filtered-count])
         items (->> (subvec (vec lines) take-start (+ take-start take-count))
                    (map-indexed (fn [relative-idx line]

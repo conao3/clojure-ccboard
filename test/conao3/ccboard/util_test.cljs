@@ -20,10 +20,10 @@
     (let [test-cases [["Project" "my-project"]
                       ["Session" "project-id/session-id"]
                       ["Message" "project/session/uuid-123"]]]
-      (doseq [[type raw-id] test-cases]
-        (let [encoded (c.util/encode-id type raw-id)
+      (doseq [[node-type raw-id] test-cases]
+        (let [encoded (c.util/encode-id node-type raw-id)
               decoded (c.util/decode-id encoded)]
-          (is (= type (:node-type decoded)))
+          (is (= node-type (:node-type decoded)))
           (is (= raw-id (:raw-id decoded))))))))
 
 (deftest path->slug-test
@@ -116,5 +116,35 @@
     (testing "empty items"
       (let [result (c.util/paginate [] {})]
         (is (= 0 (count (:edges result))))
+        (is (nil? (-> result :pageInfo :startCursor)))
+        (is (nil? (-> result :pageInfo :endCursor)))))))
+
+(deftest malformed-identifiers-test
+  (testing "malformed IDs return nil and colons in valid IDs are preserved"
+    (doseq [id [nil "!" (js/btoa "Project") (js/btoa "Project:") (js/btoa ":id")]]
+      (is (nil? (c.util/decode-id id))))
+    (is (= {:node-type "Project" :raw-id "local:demo"}
+           (c.util/decode-id (c.util/encode-id "Project" "local:demo")))))
+  (testing "cursors accept only non-negative, exactly representable integers"
+    (doseq [cursor [nil "!" (js/btoa "other:5") (js/btoa "cursor:")
+                    (js/btoa "cursor:-1") (js/btoa "cursor:3x")
+                    (js/btoa "cursor:9007199254740992")]]
+      (is (nil? (c.util/decode-cursor cursor))))
+    (is (= 0 (c.util/decode-cursor (c.util/encode-cursor 0))))
+    (is (= js/Number.MAX_SAFE_INTEGER
+           (c.util/decode-cursor (c.util/encode-cursor js/Number.MAX_SAFE_INTEGER))))))
+
+(deftest empty-pagination-window-test
+  (testing "reversed and overlapping cursor bounds produce an empty list"
+    (doseq [before ["a" "b"]]
+      (is (empty? (:edges (c.util/paginate [{:id "a"} {:id "b"}]
+                                          {:after-cursor "b" :before-cursor before}))))))
+  (testing "out-of-range cursors or negative limits do not index past the collection"
+    (doseq [opts [{:after-cursor (c.util/encode-cursor 100)}
+                  {:after-cursor (c.util/encode-cursor 1) :before-cursor (c.util/encode-cursor 0)}
+                  {:first-n -1}
+                  {:last-n -1}]]
+      (let [result (c.util/paginate-lazy ["zero" "one"] vector opts)]
+        (is (empty? (:edges result)))
         (is (nil? (-> result :pageInfo :startCursor)))
         (is (nil? (-> result :pageInfo :endCursor)))))))

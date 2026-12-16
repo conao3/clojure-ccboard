@@ -19,7 +19,7 @@ ccboard (Claude Code Dashboard) provides a web interface for browsing and analyz
 - Browse Claude Code sessions and conversations
 - View detailed message history with syntax highlighting
 - Modern UI with Adobe Spectrum design tokens
-- GraphQL API for flexible data querying
+- GraphQL API with forward and backward pagination for session messages
 
 ## Requirements
 
@@ -50,6 +50,31 @@ The code button that appears when you hover over a message opens its raw data, w
 ![Raw data dialog of a message with the YAML and JSON copy buttons](images/raw-message.png)
 
 The screenshots show demo data in the dark theme.
+
+## Reading session messages with GraphQL
+
+Use `first` and `after` to read forward, or `last` and `before` to read the latest
+messages first and then page toward the start of the session. Messages within each
+page are always returned in transcript order. Cursors are exclusive: pass the
+previous page's `startCursor` as `before` to get the preceding page. If neither
+`first` nor `last` is provided, the API returns the first 20 messages within the
+requested bounds.
+
+For example, this query looks up a session by its GraphQL ID and returns up to 10
+messages immediately before the supplied cursor (or the last 10 if it is omitted):
+
+```graphql
+query SessionTail($session: ID!, $before: String) {
+  node(id: $session) {
+    ... on Session {
+      messages(last: 10, before: $before) {
+        edges { cursor node { id messageId } }
+        pageInfo { hasPreviousPage startCursor }
+      }
+    }
+  }
+}
+```
 
 ## Development
 
