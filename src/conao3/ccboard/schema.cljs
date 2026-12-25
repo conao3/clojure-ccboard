@@ -48,7 +48,7 @@
    (s/optional-key :structuredPatch) (s/maybe [StructuredPatchHunk])})
 
 (def UserContentBlock
-  {:type s/Str
+  {:type (s/maybe s/Str)
    (s/optional-key :text) (s/maybe s/Str)
    (s/optional-key :tool_use_id) (s/maybe s/Str)
    (s/optional-key :content) (s/maybe s/Str)
@@ -182,5 +182,5 @@
    :else s/Any))
 
 (def ClaudeJson
-  {:projects {s/Keyword s/Any}
+  {(s/optional-key :projects) (s/maybe {s/Keyword s/Any})
    s/Keyword s/Any})

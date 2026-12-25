@@ -1,6 +1,7 @@
 (ns conao3.ccboard.util-test
   (:require
    [cljs.test :refer [deftest is testing]]
+   [clojure.string :as str]
    [conao3.ccboard.util :as c.util]))
 
 (deftest encode-id-test
@@ -148,3 +149,41 @@
         (is (empty? (:edges result)))
         (is (nil? (-> result :pageInfo :startCursor)))
         (is (nil? (-> result :pageInfo :endCursor)))))))
+
+(deftest path->slug-directory-name-test
+  (testing "every UTF-16 code unit other than an ASCII letter or digit becomes a dash"
+    (is (= "-home-me-foo-bar-baz" (c.util/path->slug "/home/me/foo.bar_baz")))
+    (is (= "-home-me----------" (c.util/path->slug "/home/me/\u30d7\u30ed\u30b8\u30a7\u30af\u30c8/\ud83d\ude00"))))
+  (testing "a name longer than 200 characters is cut and gets the hash of the path"
+    (is (= (str "-" (str/join (repeat 199 "a")))
+           (c.util/path->slug (str "/" (str/join (repeat 199 "a"))))))
+    (is (= (str "-" (str/join (repeat 199 "a")) "-b6ymvl")
+           (c.util/path->slug (str "/" (str/join (repeat 200 "a"))))))
+    (is (= (str "-" (str/join (repeat 99 "b-")) "b-vvpwtv")
+           (c.util/path->slug (str "/" (str/join (repeat 150 "b/"))))))))
+
+(deftest path-segment?-test
+  (testing "accepts plain directory entry names"
+    (doseq [value ["proj" "-home-me" "..." "local:demo" "a.b"]]
+      (is (true? (c.util/path-segment? value)) value)))
+  (testing "rejects values that address another directory"
+    (doseq [value [nil "" "." ".." "a/b" "a\\b" "a\u0000b"]]
+      (is (false? (c.util/path-segment? value)) (pr-str value)))))
+
+(defn- split-chunks [chunks]
+  (let [[lines carry] (reduce (fn [[lines carry] chunk]
+                                (let [[new-lines new-carry] (c.util/split-lines-chunk carry chunk)]
+                                  [(into lines new-lines) new-carry]))
+                              [[] ""]
+                              chunks)]
+    [lines carry]))
+
+(deftest split-lines-chunk-test
+  (testing "the result does not depend on the chunk boundaries"
+    (let [text "one\r\ntwo\u2028still two\u2029\n\nthree\rstill three\nta\u0085il"
+          expected [["one" "two\u2028still two\u2029" "" "three\rstill three"] "ta\u0085il"]]
+      (doseq [size (range 1 (inc (count text)))]
+        (is (= expected (split-chunks (map str/join (partition-all size text)))) size))))
+  (testing "a final newline leaves no carry"
+    (is (= [["a"] ""] (split-chunks ["a" "\n"])))
+    (is (= [["a"] ""] (split-chunks ["a\r" "\n"])))))

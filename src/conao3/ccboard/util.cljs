@@ -37,8 +37,44 @@
       (when (and (not-empty node-type) (not-empty raw-id))
         {:node-type node-type :raw-id raw-id}))))
 
-(defn path->slug [p]
-  (str/replace p "/" "-"))
+(def ^:private max-slug-length 200)
+
+(defn- path-hash [p]
+  (let [hash-code (areduce p i acc 0
+                           (bit-or (+ (- (bit-shift-left acc 5) acc) (.charCodeAt p i)) 0))]
+    (.toString (js/Math.abs hash-code) 36)))
+
+(defn path->slug
+  "Name of the directory below ~/.claude/projects where Claude Code stores the
+  sessions of the project at path p."
+  [p]
+  (let [slug (str/replace p #"[^a-zA-Z0-9]" "-")]
+    (if (<= (count slug) max-slug-length)
+      slug
+      (str (subs slug 0 max-slug-length) "-" (path-hash p)))))
+
+(defn path-segment?
+  "True when value names an entry of a directory, so that joining it to the
+  directory cannot address anything outside of it."
+  [value]
+  (and (string? value)
+       (not (contains? #{"" "." ".."} value))
+       (nil? (re-find #"[/\\\x00]" value))))
+
+(defn strip-cr [line]
+  (if (str/ends-with? line "\r")
+    (subs line 0 (dec (count line)))
+    line))
+
+(defn split-lines-chunk
+  "Split carry followed by text into complete lines and the remaining carry.
+  Only LF and CRLF end a line, because JSON strings may contain raw U+2028 and
+  U+2029."
+  [carry text]
+  (let [parts (.split text "\n")]
+    (aset parts 0 (str carry (aget parts 0)))
+    (let [next-carry (.pop parts)]
+      [(mapv strip-cr parts) next-carry])))
 
 (defn encode-cursor [idx]
   (js/btoa (str "cursor:" idx)))

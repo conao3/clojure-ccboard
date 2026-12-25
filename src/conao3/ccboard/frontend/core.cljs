@@ -616,7 +616,7 @@
 
     "tool_use"
     (let [result (get tool-results (:id block))
-          tool-name (:name block)
+          tool-name (or (:name block) "Unknown")
           input-map (parse-tool-input (:input block))
           summary (tool-use-summary tool-name input-map)
           is-edit? (= "Edit" tool-name)
@@ -739,7 +739,7 @@
 (s/defn FileHistorySnapshotMessage :- c.schema/Hiccup
   [{:keys [message]} :- {:message s/Any}]
   (let [snapshot (:snapshot message)
-        tracked-file-backups (-> (:tracked-file-backups snapshot) js/JSON.parse js/Object.keys js->clj)
+        tracked-file-backups (c.lib/tracked-file-paths (:tracked-file-backups snapshot))
         file-count (count tracked-file-backups)
         files-text (str/join "\n" tracked-file-backups)]
     [:div.group.relative.flex.w-full.justify-between

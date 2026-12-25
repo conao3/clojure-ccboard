@@ -40,27 +40,31 @@
                                    (every? well-formed-hunk? structuredPatch))
                           (mapv parse-structured-patch-hunk structuredPatch))})))
 
+(defn- content-blocks
+  "Blocks of a message content, which is a string or a list of blocks."
+  [content]
+  (cond
+    (string? content) [{:type "text" :text content}]
+    (sequential? content) (mapv #(if (string? %) {:type "text" :text %} %) content)
+    :else []))
+
 (s/defn ^:private parse-user-content-block :- c.schema/UserContentBlock
   [block :- s/Any
    stringify-fn :- s/Any
    tool-use-result :- s/Any]
-  (if (string? block)
-    {:type "text" :text block}
-    {:type (:type block)
-     :text (:text block)
-     :tool_use_id (:tool_use_id block)
-     :content (when-let [c (:content block)]
-                (if (string? c) c (stringify-fn c)))
-     :toolUseResult (when (= "tool_result" (:type block))
-                      (parse-tool-use-result tool-use-result stringify-fn))}))
+  {:type (:type block)
+   :text (:text block)
+   :tool_use_id (:tool_use_id block)
+   :content (when-let [c (:content block)]
+              (if (string? c) c (stringify-fn c)))
+   :toolUseResult (when (= "tool_result" (:type block))
+                    (parse-tool-use-result tool-use-result stringify-fn))})
 
 (s/defn ^:private parse-user-content :- [c.schema/UserContentBlock]
   [content :- s/Any
    stringify-fn :- s/Any
    tool-use-result :- s/Any]
-  (if (string? content)
-    [{:type "text" :text content}]
-    (mapv #(parse-user-content-block % stringify-fn tool-use-result) content)))
+  (mapv #(parse-user-content-block % stringify-fn tool-use-result) (content-blocks content)))
 
 (s/defn parse-user-message :- c.schema/UserMessage
   [data :- s/Any
@@ -133,7 +137,7 @@
                :message-id (:id msg)
                :type (:type msg)
                :role (:role msg)
-               :content (mapv #(parse-assistant-content-block % stringify-fn) (:content msg))
+               :content (mapv #(parse-assistant-content-block % stringify-fn) (content-blocks (:content msg)))
                :stop_reason (:stop_reason msg)
                :stop_sequence (:stop_sequence msg)
                :usage {:input_tokens (:input_tokens usage)
@@ -161,7 +165,7 @@
      :message-id message-id
      :raw-message line
      :snapshot {:message-id (:messageId snapshot)
-                :tracked-file-backups (stringify-fn (:trackedFileBackups snapshot))
+                :tracked-file-backups (some-> (:trackedFileBackups snapshot) stringify-fn)
                 :timestamp (:timestamp snapshot)}
      :is-snapshot-update (boolean (:isSnapshotUpdate data))}))
 
@@ -289,11 +293,18 @@
    :createdAt created-at})
 
 (s/defn claude-json->projects :- [c.schema/Project]
+  "Projects of the configuration. Paths with the same slug share one session
+  directory and one ID, so only the first of them is returned."
   [claude-json :- c.schema/ClaudeJson]
   (->> (:projects claude-json)
        (map (fn [[k _v]]
               (make-project (subs (str k) 1))))
-       vec))
+       (reduce (fn [[seen projects] project]
+                 (if (contains? seen (:id project))
+                   [seen projects]
+                   [(conj seen (:id project)) (conj projects project)]))
+               [#{} []])
+       second))
 
 (s/defn find-project-by-id :- (s/maybe c.schema/Project)
   [projects :- [c.schema/Project]
@@ -304,7 +315,8 @@
 
 (s/defn project-basename :- s/Str
   [project-name :- s/Str]
-  (last (str/split project-name #"/")))
+  (or (not-empty (last (str/split project-name #"/")))
+      project-name))
 
 (s/defn messages->tool-results :- {s/Str s/Any}
   [messages :- [s/Any]]
@@ -324,6 +336,14 @@
        (mapcat #(get-in % [:assistant-message :content]))
        (filter #(= "tool_use" (:type %)))
        count))
+
+(s/defn tracked-file-paths :- [s/Str]
+  "File paths of the JSON object in the trackedFileBackups field."
+  [tracked-file-backups :- (s/maybe s/Str)]
+  (let [backups (try (js->clj (js/JSON.parse tracked-file-backups)) (catch :default _ nil))]
+    (if (map? backups)
+      (vec (keys backups))
+      [])))
 
 (defn ^:private text-item? [item]
   (and (some? item)

@@ -23,7 +23,7 @@ ccboard (Claude Code Dashboard) provides a web interface for browsing and analyz
 
 ## Requirements
 
-- Node.js 18.0.0 or higher
+- Node.js 22.18 or higher in the 22.x line, 24.x, or 26 or higher
 - pnpm (package manager)
 - Java (for ClojureScript compilation)
 
@@ -104,6 +104,7 @@ Then open http://localhost:8000/ in your browser.
 | `make test` | Run all tests |
 | `make test-frontend` | Run frontend tests |
 | `make test-backend` | Run backend tests |
+| `make test-lib` | Run shared library tests |
 | `make release` | Build release for frontend and backend |
 | `make clean` | Clean build artifacts |
 | `make update` | Update dependencies |

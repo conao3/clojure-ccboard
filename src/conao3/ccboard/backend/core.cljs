@@ -9,7 +9,6 @@
    ["node:fs" :as fs]
    ["node:os" :as os]
    ["node:path" :as path]
-   ["node:readline" :as readline]
    [camel-snake-kebab.core :as csk]
    [clojure.string :as str]
    [conao3.ccboard.lib :as c.lib]
@@ -23,7 +22,8 @@
   (s/set-fn-validation! true))
 
 (defn ^:private stringify [x]
-  (js/JSON.stringify (clj->js x)))
+  ;; The name of a keyword omits the part of a key before a slash.
+  (js/JSON.stringify (clj->js x :keyword-fn #(subs (str %) 1))))
 
 (defn ^:private projects-dir []
   (.join path (.homedir os) ".claude" "projects"))
@@ -70,7 +70,8 @@
 (defn ^:private parse-message-line [project-id session-id idx line]
   (try
     (let [parsed-data (js->clj (js/JSON.parse line) :keywordize-keys true)
-          message-id (or (:uuid parsed-data) (:messageId parsed-data) (str idx))]
+          message-id (or (some #(when (string? %) %) [(:uuid parsed-data) (:messageId parsed-data)])
+                         (str idx))]
       (c.lib/parse-message parsed-data project-id session-id message-id idx line stringify))
     (catch :default _e
       (c.lib/parse-broken-message project-id session-id idx line))))
@@ -89,44 +90,48 @@
              has-next? (atom false)
              stopped? (atom false)
              stream (.createReadStream fs file-path #js {:encoding "utf-8"})
-             rl (.createInterface readline #js {:input stream :crlfDelay js/Infinity})
+             carry (atom "")
              stop! (fn []
                      (reset! stopped? true)
-                     (.close rl)
-                     (.destroy stream))]
-         (.on rl "line"
-              (fn [line]
-                ;; Count only nonempty records, including malformed JSON, so
-                ;; connection cursors and message IDs address the same records.
-                (when (and (not @stopped?) (not= "" line))
-                  (let [i @idx]
-                    (swap! idx inc)
-                    (cond
-                      (and after-idx (<= i after-idx))
-                      (reset! has-previous? true)
+                     (.destroy stream))
+             read-line!
+             (fn [line]
+               ;; Count only nonempty records, including malformed JSON, so
+               ;; connection cursors and message IDs address the same records.
+               (when (and (not @stopped?) (not= "" line))
+                 (let [i @idx]
+                   (swap! idx inc)
+                   (cond
+                     (and after-idx (<= i after-idx))
+                     (reset! has-previous? true)
 
-                      (and before-idx (>= i before-idx))
-                      (do (reset! has-next? true) (stop!))
+                     (and before-idx (>= i before-idx))
+                     (do (reset! has-next? true) (stop!))
 
-                      (< (count @rows) limit)
-                      (swap! rows conj [i line])
+                     (< (count @rows) limit)
+                     (swap! rows conj [i line])
 
-                      backward?
-                      (do
-                        (reset! has-previous? true)
-                        ;; Keep only the requested tail, even for large transcripts.
-                        (when (pos? limit)
-                          (swap! rows assoc @next-slot [i line])
-                          (swap! next-slot #(mod (inc %) limit))))
+                     backward?
+                     (do
+                       (reset! has-previous? true)
+                       ;; Keep only the requested tail, even for large transcripts.
+                       (when (pos? limit)
+                         (swap! rows assoc @next-slot [i line])
+                         (swap! next-slot #(mod (inc %) limit))))
 
-                      :else
-                      (do (reset! has-next? true) (stop!)))))))
-         (.on rl "error"
+                     :else
+                     (do (reset! has-next? true) (stop!))))))]
+         (.on stream "data"
+              (fn [text]
+                (let [[lines next-carry] (c.util/split-lines-chunk @carry text)]
+                  (reset! carry next-carry)
+                  (run! read-line! lines))))
+         (.on stream "end" #(read-line! (c.util/strip-cr @carry)))
+         (.on stream "error"
               (fn [e]
                 (when-not (missing-file? e)
-                  (reject e))
-                (stop!)))
-         (.on rl "close"
+                  (reject e))))
+         (.on stream "close"
               (fn []
                 (let [slot @next-slot
                       ordered (if (pos? slot)
@@ -155,10 +160,10 @@
     (case node-type
       "Project" (c.lib/find-project-by-id (list-projects) raw-id)
       "Session" (let [[project-id session-id :as parts] (str/split raw-id #"/" -1)]
-                  (when (and (= 2 (count parts)) (seq project-id) (seq session-id))
+                  (when (and (= 2 (count parts)) (every? c.util/path-segment? parts))
                     (read-session project-id session-id)))
       "Message" (let [[project-id session-id idx-str :as parts] (str/split raw-id #"/" -1)]
-                  (when (and (= 3 (count parts)) (seq project-id) (seq session-id))
+                  (when (and (= 3 (count parts)) (c.util/path-segment? project-id) (c.util/path-segment? session-id))
                     (when-let [idx (c.util/parse-index idx-str)]
                       (read-message project-id session-id idx))))
       nil)))

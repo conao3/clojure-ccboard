@@ -10,21 +10,21 @@ type PageInfo {
 }
 
 type CacheCreation {
-  ephemeral_5m_input_tokens: Int!
-  ephemeral_1h_input_tokens: Int!
+  ephemeral_5m_input_tokens: Int
+  ephemeral_1h_input_tokens: Int
 }
 
 type AssistantMessageUsage {
-  input_tokens: Int!
-  cache_creation_input_tokens: Int!
-  cache_read_input_tokens: Int!
+  input_tokens: Int
+  cache_creation_input_tokens: Int
+  cache_read_input_tokens: Int
   cache_creation: CacheCreation
-  output_tokens: Int!
+  output_tokens: Int
   service_tier: String
 }
 
 type AssistantMessageContent {
-  type: String!
+  type: String
   text: String
   thinking: String
   signature: String
@@ -36,10 +36,10 @@ type AssistantMessageContent {
 }
 
 type AssistantMessageMessage {
-  model: String!
-  messageId: String!
-  type: String!
-  role: String!
+  model: String
+  messageId: String
+  type: String
+  role: String
   content: [AssistantMessageContent!]!
   stop_reason: String
   stop_sequence: String
@@ -53,15 +53,15 @@ type AssistantMessage implements Node & Message {
   messageId: String!
   rawMessage: String!
 
-  cwd: String!
+  cwd: String
   gitBranch: String
   isSidechain: Boolean!
   message: AssistantMessageMessage!
   parentUuid: String
   requestId: String
-  timestamp: String!
-  userType: String!
-  version: String!
+  timestamp: String
+  userType: String
+  version: String
 }
 
 type StructuredPatchHunk {
@@ -82,7 +82,7 @@ type ToolUseResult {
 }
 
 type UserMessageContent {
-  type: String!
+  type: String
   text: String
   tool_use_id: String
   content: String
@@ -90,12 +90,12 @@ type UserMessageContent {
 }
 
 type UserMessageMessage {
-  role: String!
+  role: String
   content: [UserMessageContent!]!
 }
 
 type UserMessageThinkingMetadata {
-  level: String!
+  level: String
   disabled: Boolean!
   triggers: [String!]!
 }
@@ -107,15 +107,15 @@ type UserMessage implements Node & Message {
   messageId: String!
   rawMessage: String!
 
-  cwd: String!
+  cwd: String
   gitBranch: String
   isSidechain: Boolean!
   message: UserMessageMessage!
   parentUuid: String
   thinkingMetadata: UserMessageThinkingMetadata
-  timestamp: String!
-  userType: String!
-  version: String!
+  timestamp: String
+  userType: String
+  version: String
 }
 
 type FileBackup {
@@ -125,9 +125,9 @@ type FileBackup {
 }
 
 type FileHistorySnapshot {
-  messageId: String!
-  trackedFileBackups: String!
-  timestamp: String!
+  messageId: String
+  trackedFileBackups: String
+  timestamp: String
 }
 
 type FileHistorySnapshotMessage implements Node & Message {
@@ -162,15 +162,15 @@ type QueueOperationMessage implements Node & Message {
   sessionId: String!
   messageId: String!
   rawMessage: String!
-  operation: String!
-  timestamp: String!
+  operation: String
+  timestamp: String
   content: String
-  queueSessionId: String!
+  queueSessionId: String
 }
 
 type SystemMessageCompactMetadata {
-  trigger: String!
-  preTokens: Int!
+  trigger: String
+  preTokens: Int
 }
 
 type SystemMessage implements Node & Message {
@@ -182,15 +182,15 @@ type SystemMessage implements Node & Message {
   parentUuid: String
   logicalParentUuid: String
   isSidechain: Boolean!
-  userType: String!
-  cwd: String!
-  version: String!
+  userType: String
+  cwd: String
+  version: String
   gitBranch: String
-  subtype: String!
-  content: String!
+  subtype: String
+  content: String
   isMeta: Boolean!
-  timestamp: String!
-  level: String!
+  timestamp: String
+  level: String
   compactMetadata: SystemMessageCompactMetadata
 }
 
@@ -200,8 +200,8 @@ type SummaryMessage implements Node & Message {
   sessionId: String!
   messageId: String!
   rawMessage: String!
-  summary: String!
-  leafUuid: String!
+  summary: String
+  leafUuid: String
 }
 
 type MessageConnection { edges: [MessageEdge!]! pageInfo: PageInfo! }

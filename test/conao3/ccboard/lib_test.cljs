@@ -370,3 +370,47 @@
       (is (= content (c.lib/tool-result-display-text content)))))
   (testing "plain string stays unchanged"
     (is (= "plain output" (c.lib/tool-result-display-text "plain output")))))
+
+(deftest make-project-non-latin1-path-test
+  (testing "a path outside Latin-1 gets an encodable id and keeps its name"
+    (let [path "/home/me/\u30d7\u30ed"
+          project (c.lib/make-project path)]
+      (is (= path (:name project)))
+      (is (= {:node-type "Project" :raw-id "-home-me---"} (c.util/decode-id (:id project)))))))
+
+(deftest claude-json->projects-edge-cases-test
+  (testing "configuration without projects has no projects"
+    (is (= [] (c.lib/claude-json->projects {:numStartups 1})))
+    (is (= [] (c.lib/claude-json->projects {:projects nil}))))
+  (testing "paths sharing one session directory form one project"
+    (is (= ["-w-a-b" "-w-c"]
+           (mapv :projectId (c.lib/claude-json->projects
+                             {:projects (array-map (keyword "/w/a.b") {}
+                                                   (keyword "/w/a-b") {}
+                                                   (keyword "/w/c") {})}))))))
+
+(deftest project-basename-test
+  (is (= "app" (c.lib/project-basename "/home/me/app")))
+  (is (= "/" (c.lib/project-basename "/"))))
+
+(deftest message-content-shapes-test
+  (let [parse (fn [message-type content]
+                (-> (c.lib/parse-message {:type message-type :message {:content content}}
+                                         "p" "s" "m" 0 "{}" pr-str)
+                    :message :content))]
+    (doseq [message-type ["user" "assistant"]]
+      (testing (str message-type " text content is one text block")
+        (is (= [["text" "hello"]] (map (juxt :type :text) (parse message-type "hello"))))
+        (is (= [["text" "hello"]] (map (juxt :type :text) (parse message-type ["hello"])))))
+      (testing (str message-type " content that is not a list of blocks is empty")
+        (is (= [] (parse message-type nil)))
+        (is (= [] (parse message-type {:type "text"}))))
+      (testing (str message-type " blocks without a type are kept")
+        (is (= [[nil "hello"]] (map (juxt :type :text) (parse message-type [{:text "hello"}]))))))))
+
+(deftest tracked-file-paths-test
+  (testing "returns the keys of a backups object"
+    (is (= ["/a/b" "c"] (c.lib/tracked-file-paths "{\"/a/b\":{},\"c\":{}}"))))
+  (testing "returns no paths for any other value"
+    (doseq [value [nil "" "null" "[1]" "1" "\"abc\"" "{"]]
+      (is (= [] (c.lib/tracked-file-paths value)) (pr-str value)))))

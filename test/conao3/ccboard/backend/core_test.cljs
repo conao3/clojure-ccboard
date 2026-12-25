@@ -230,7 +230,7 @@
      (fn [home]
        (let [server (graphql-test-server)
              query "{ projects { edges { node { name sessions { edges { node { sessionId } } } } } } }"
-             project-dir (.join path home ".claude" "projects" "local:demo")]
+             project-dir (.join path home ".claude" "projects" "local-demo")]
          (-> (graphql-data server query {})
              (.then (fn [data]
                       (is (= [] (get-in data [:projects :edges])))
@@ -247,10 +247,127 @@
                                (mapv #(get-in % [:node :sessionId]) (get-in project [:sessions :edges])))))))
              (.then (fn []
                       (let [resolve-messages (get-in c.backend/resolvers ["Session" "messages"])]
-                        (-> (resolve-messages #js {:projectId "local:demo" :sessionId "folder"} #js {})
+                        (-> (resolve-messages #js {:projectId "local-demo" :sessionId "folder"} #js {})
                             (.then (fn [page]
                                      (is (= {:edges [] :pageInfo {:hasNextPage false
                                                                  :hasPreviousPage false
                                                                  :startCursor nil :endCursor nil}}
                                             (js->clj page :keywordize-keys true))))))))))))
      done)))
+
+(defn- write-session! [home session-id text]
+  (let [project-dir (.join path home ".claude" "projects" "proj")]
+    (.mkdirSync fs project-dir #js {:recursive true})
+    (.writeFileSync fs (.join path project-dir (str session-id ".jsonl")) text)))
+
+(defn- json-lines [records]
+  (apply str (map #(str (js/JSON.stringify (clj->js %)) "\n") records)))
+
+(deftest unicode-line-separator-test
+  (async done
+    (synthetic-home
+     "ccboard-separators-"
+     (fn [home]
+       (let [server (graphql-test-server)
+             ;; The long text makes the first record span several stream chunks.
+             text (str "a\u2028b\u2029c" (.repeat "\u3042" 100000))]
+         (write-session! home "sess" (json-lines [{:uuid "u0" :text text} {:uuid "u1"}]))
+         (-> (graphql-data server message-page-query {:id (c.util/encode-id "Session" "proj/sess")})
+             (.then (fn [data]
+                      (let [nodes (map :node (get-in data [:node :messages :edges]))]
+                        (is (= [["u0" "UnknownMessage"] ["u1" "UnknownMessage"]]
+                               (map (juxt :messageId :__typename) nodes)))
+                        (is (= text (some-> nodes first :rawMessage js/JSON.parse (.-text)))))
+                      (graphql-data server message-node-query
+                                    {:id (c.util/encode-id "Message" "proj/sess/1")})))
+             (.then #(is (= "u1" (get-in % [:node :messageId])))))))
+     done)))
+
+(deftest path-traversal-id-test
+  (async done
+    (synthetic-home
+     "ccboard-traversal-"
+     (fn [home]
+       (let [server (graphql-test-server)]
+         (write-session! home "sess" "{\"uuid\":\"inside\"}\n")
+         (.writeFileSync fs (.join path home ".claude" "history.jsonl") "{\"uuid\":\"outside\"}\n")
+         (js/Promise.all
+          (into-array
+           (for [[node-type raw-id] [["Session" "../history"]
+                                     ["Message" "../history/0"]
+                                     ["Session" "./x"]
+                                     ["Session" "proj/a\u0000b"]
+                                     ["Message" "proj/a\u0000b/0"]]]
+             (-> (graphql-data server "query ($id: ID!) { node(id: $id) { id } }"
+                               {:id (c.util/encode-id node-type raw-id)})
+                 (.then #(is (= {:node nil} %) (pr-str raw-id)))))))))
+     done)))
+
+(def ^:private message-fields-query
+  "query ($id: ID!) { node(id: $id) { ... on Session { messages { edges { node {
+    __typename messageId
+    ... on UserMessage { cwd timestamp userType version
+      message { role content { type text } } thinkingMetadata { level } }
+    ... on AssistantMessage { cwd timestamp userType version
+      assistant: message { model messageId type role content { type text }
+        usage { input_tokens output_tokens cache_creation_input_tokens cache_read_input_tokens
+          cache_creation { ephemeral_5m_input_tokens ephemeral_1h_input_tokens } } } }
+    ... on FileHistorySnapshotMessage { snapshot { messageId trackedFileBackups timestamp } }
+    ... on QueueOperationMessage { operation timestamp queueSessionId }
+    ... on SystemMessage { userType cwd version subtype systemContent: content timestamp level
+      compactMetadata { trigger preTokens } }
+    ... on SummaryMessage { summary leafUuid }
+  } } } } } }")
+
+(deftest sparse-records-test
+  (testing "a record without optional fields keeps its type instead of becoming a null node"
+    (async done
+      (synthetic-home
+       "ccboard-sparse-"
+       (fn [home]
+         (let [records [{:type "user" :message {:content [{:text "hi"}]} :thinkingMetadata {}}
+                        {:type "assistant" :message {:content [{:text "hi"}]
+                                                     :usage {:cache_creation {:other 1}}}}
+                        {:type "file-history-snapshot"}
+                        {:type "queue-operation"}
+                        {:type "system" :subtype "turn_duration" :compactMetadata {:other 1}}
+                        {:type "summary"}
+                        {:type "user" :uuid {:bad 1}}]]
+           (write-session! home "sess" (json-lines records))
+           (-> (graphql-data (graphql-test-server) message-fields-query
+                             {:id (c.util/encode-id "Session" "proj/sess")})
+               (.then (fn [data]
+                        (let [nodes (mapv :node (get-in data [:node :messages :edges]))]
+                          (is (= ["UserMessage" "AssistantMessage" "FileHistorySnapshotMessage"
+                                  "QueueOperationMessage" "SystemMessage" "SummaryMessage" "UserMessage"]
+                                 (mapv :__typename nodes)))
+                          (is (= (mapv str (range 7)) (mapv :messageId nodes)))
+                          (is (nil? (get-in nodes [2 :snapshot :trackedFileBackups])))
+                          (is (= "turn_duration" (get-in nodes [4 :subtype])))))))))
+       done))))
+
+(deftest json-object-keys-test
+  (testing "object keys containing slashes survive in the JSON fields"
+    (async done
+      (synthetic-home
+       "ccboard-keys-"
+       (fn [home]
+         (let [backups {"/home/me/src/a.cljs" {"version" 1}
+                        "/home/me/src/b.cljs" {"version" 2}
+                        "src/c.cljs" {"version" 3}}
+               input {"paths" {"src/c.cljs" true}}]
+           (write-session! home "sess"
+                           (json-lines [{:type "file-history-snapshot" :snapshot {:trackedFileBackups backups}}
+                                        {:type "assistant" :message {:content [{:type "tool_use" :input input}]}}]))
+           (-> (graphql-data (graphql-test-server)
+                             "query ($id: ID!) { node(id: $id) { ... on Session { messages { edges { node {
+                               ... on FileHistorySnapshotMessage { snapshot { trackedFileBackups } }
+                               ... on AssistantMessage { message { content { input } } }
+                             } } } } } }"
+                             {:id (c.util/encode-id "Session" "proj/sess")})
+               (.then (fn [data]
+                        (let [nodes (mapv :node (get-in data [:node :messages :edges]))
+                              parse #(js->clj (js/JSON.parse %))]
+                          (is (= backups (parse (get-in nodes [0 :snapshot :trackedFileBackups]))))
+                          (is (= input (parse (get-in nodes [1 :message :content 0 :input]))))))))))
+       done))))
