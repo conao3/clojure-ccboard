@@ -95,3 +95,47 @@
                       (set! (.-query frontend/apollo-client) original-query)
                       (set! (.-scrollIntoView js/Element.prototype) original-scroll)
                       (done)))))))
+
+
+(deftest diff-no-newline-marker-test
+  (let [container (.createElement js/document "div")
+        root (client/createRoot container)
+        patch [{:old-start 1 :new-start 1
+                :lines [" a" "-b" "\\ No newline at end of file" "+c" "\\ No newline at end of file"]}]]
+    (dom/flushSync
+     #(.render root (r/as-element
+                     [frontend/ContentBlock
+                      {:block {:type "tool_use" :id "x" :name "Edit" :input "{}"}
+                       :tool-results {"x" {:tool-use-result {:file-path "f" :structured-patch patch}}}}])))
+    (is (= [["1" "1" " " "a"]
+            ["2" "" "-" "b"]
+            ["" "" " " "\\ No newline at end of file"]
+            ["" "2" "+" "c"]
+            ["" "" " " "\\ No newline at end of file"]]
+           (mapv (fn [row] (mapv #(.-textContent %) (.querySelectorAll row "td")))
+                 (.querySelectorAll container "tr"))))
+    (.unmount root)))
+
+(deftest browser-history-test
+  (async done
+    (let [original-path (.-pathname js/location)
+          project (js/btoa "Project:p")
+          session (js/btoa "Session:p/s")
+          selection (fn [] [@frontend/selected-project-id @frontend/selected-session-id])
+          expect! (fn [expected]
+                    (.then (wait-until #(= expected (selection))) #(is (= expected (selection)))))]
+      (.pushState js/history nil "" "/")
+      (reset! frontend/url-initialized false)
+      (#'frontend/init-url!)
+      (.pushState js/history nil "" "/projects/p")
+      (.pushState js/history nil "" "/projects/p/sessions/s")
+      (.back js/history)
+      (-> (expect! [project nil])
+          (.then (fn [] (.back js/history) (expect! [nil nil])))
+          (.then (fn [] (.go js/history 2) (expect! [project session])))
+          (.catch (fn [e] (is (nil? e) (str e " " (pr-str (selection))))))
+          (.finally (fn []
+                      (reset! frontend/selected-project-id nil)
+                      (reset! frontend/selected-session-id nil)
+                      (.pushState js/history nil "" original-path)
+                      (done)))))))

@@ -10,7 +10,7 @@
                      (if collapsed "w-16" "w-60"))}
    [:div.flex.items-center.border-b.border-gray-200.p-4
     {:class (if collapsed "justify-center" "justify-between")}
-    [:div.5.flex.items-center.gap-2
+    [:div {:class "flex items-center gap-2.5"}
      [:div.flex.h-8.w-8.flex-shrink-0.items-center.justify-center.rounded-lg
       {:class "bg-gradient-to-br from-purple-600 to-blue-600"}
       [:> lucide/Zap {:size 18 :className "text-white"}]]
@@ -38,7 +38,7 @@
       [:div.px-3.py-2.text-xs.font-medium.tracking-wide.text-neutral-subdued-content.uppercase
        "All Projects"]])
 
-   [:div.5.flex.flex-1.flex-col.gap-0.overflow-y-auto.p-2
+   [:div {:class "flex flex-1 flex-col gap-0.5 overflow-y-auto p-2"}
     (for [project projects]
       ^{:key (:id project)}
       [nav/ProjectItem {:project project

@@ -3,7 +3,7 @@ import path from "path";
 import prettier from "prettier";
 
 const KEYWORD_PATTERN =
-  /(:div|:span|:button|:input|:a|:p|:h[1-6]|:label|:form|:section|:article|:header|:footer|:nav|:main|:aside|:ul|:ol|:li|:table|:tr|:td|:th|:thead|:tbody|:img|:details|:summary|:pre|:code)((?:\.[a-zA-Z0-9_/-]+(?:\.[a-zA-Z0-9_/-]+)*)?)/g;
+  /(:div|:span|:button|:input|:a|:p|:h[1-6]|:label|:form|:section|:article|:header|:footer|:nav|:main|:aside|:ul|:ol|:li|:table|:tr|:td|:th|:thead|:tbody|:img|:details|:summary|:pre|:code)((?:\.[^\s()[\]{}",;#]+)?)/g;
 
 const CLASS_STRING_PATTERN =
   /(:class(?:Name)?)\s+"([^"]+)"/g;
@@ -44,6 +44,8 @@ async function processFile(filePath) {
 
     const classNames = classesPart.slice(1).split(".");
     if (classNames.length <= 1) continue;
+    // A keyword splits on dots and cannot hold a variant or a fractional size.
+    if (classesPart.includes(":") || classNames.some((name) => /^\d/.test(name))) continue;
 
     const classString = classNames.join(" ");
     const sortedClassString = await sortClasses(classString);

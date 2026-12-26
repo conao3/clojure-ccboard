@@ -15,7 +15,7 @@
      [:<>
       [:span.flex-1.text-left.text-sm label]
       (when badge
-        [:span.5.5.min-w-5.rounded-full.bg-accent-background.px-1.py-0.text-center.text-xs.text-white badge])])])
+        [:span {:class "min-w-5 rounded-full bg-accent-background px-1.5 py-0.5 text-center text-xs text-white"} badge])])])
 
 (defn ProjectItem [{:keys [project is-selected collapsed on-press]}]
   (let [session-count (count (:sessions project))]

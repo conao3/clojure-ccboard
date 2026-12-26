@@ -6,6 +6,7 @@
    ["@as-integrations/express5" :as apollo.express]
    ["express" :as express]
    ["node:fs" :as fs]
+   ["node:net" :as net]
    ["node:os" :as os]
    ["node:path" :as path]
    [camel-snake-kebab.core :as csk]
@@ -38,9 +39,10 @@
           (js/JSON.parse)
           (js->clj :keywordize-keys true))
       (catch :default e
-        (if (= "ENOENT" (.-code e))
-          {:projects {}}
-          (throw e))))))
+        ;; The other sources stay usable, so report the failure and go on.
+        (when-not (= "ENOENT" (.-code e))
+          (js/console.error (str "Cannot read " claude-json-path ": " (.-message e))))
+        {:projects {}}))))
 
 (defn- sources []
   (let [home (.homedir os)
@@ -56,6 +58,25 @@
 (defn- transcript-file? [file]
   (and file (or (str/ends-with? file ".jsonl") (str/ends-with? file ".ndjson"))))
 
+(defn- claude-session-id
+  "Session ID of a file name without its extension. IDs are Base64 of Latin-1
+  text, so only a name with other characters is percent-encoded."
+  [file-name]
+  (if (re-find #"[^\u0000-\u00ff]" file-name)
+    (js/encodeURIComponent file-name)
+    file-name))
+
+(defn- claude-session-path [project-id session-id]
+  (let [file #(.join path (projects-dir) project-id (str % ".jsonl"))
+        literal (file session-id)]
+    ;; A literal name wins, so a file name that contains a percent sign keeps its ID.
+    (if (.existsSync fs literal)
+      literal
+      (let [decoded (try (js/decodeURIComponent session-id) (catch :default _ nil))]
+        (if (c.util/path-segment? decoded)
+          (file decoded)
+          literal)))))
+
 (defn- session-path [project-id session-id]
   (if-let [[_ root] (get (sources) project-id)]
     ;; Nested source paths use a single URL segment. Validate each decoded
@@ -69,7 +90,7 @@
                       (reduced nil)
                       entry)))
                 root parts)))
-    (.join path (projects-dir) project-id (str session-id ".jsonl"))))
+    (claude-session-path project-id session-id)))
 
 (defn- read-session [project-id session-id]
   (try
@@ -93,7 +114,7 @@
          (keep (fn [file]
                  (read-session project-id (if root
                                             (js/encodeURIComponent (str/replace file path/sep "/"))
-                                            (subs file 0 (- (count file) 6))))))
+                                            (claude-session-id (subs file 0 (- (count file) 6)))))))
          (sort-by (juxt :createdAt :sessionId))
          reverse
          vec)))
@@ -295,32 +316,44 @@
     (try (js/URL. value)
          (catch :default _ nil))))
 
+(defn- trusted-host?
+  "DNS rebinding needs a DNS name in Host, so accept only IP addresses,
+  localhost and the names that the user allowed."
+  [allowed-names host]
+  (when-let [hostname (some->> host (str "http://") parse-origin .-hostname)]
+    (or (= "localhost" hostname)
+        (pos? (.isIP net (str/replace hostname #"[\[\]]" "")))
+        (contains? allowed-names hostname))))
+
 (defn origin-middleware [debug? allowed-origins]
-  (let [allowed (into #{} (keep #(some-> (str/trim %) parse-origin .-origin))
-                      (str/split (or allowed-origins "") #","))]
+  (let [urls (keep #(parse-origin (str/trim %)) (str/split (or allowed-origins "") #","))
+        allowed (into #{} (map #(.-origin ^js %)) urls)
+        allowed-names (into #{} (map #(.-hostname ^js %)) urls)]
     (fn [^js req ^js res next-handler]
       (.vary res "Origin")
-      (if-some [origin (.get req "Origin")]
-        (let [^js url (parse-origin origin)
-              matches? (fn [host]
-                         (and host (= (.-host url)
-                                      (some-> (str (.-protocol url) "//" host) parse-origin .-host))))]
-          (if (and url (or (matches? (.get req "Host"))
-                           (matches? (some-> (.get req "X-Forwarded-Host") (str/split #",") first str/trim))
-                           (and debug? (#{"localhost" "127.0.0.1"} (.-hostname url)))
-                           (contains? allowed (.-origin url))))
-            (do
-              (.set res "Access-Control-Allow-Origin" origin)
-              (if (= "OPTIONS" (.-method req))
-                (do
-                  (.set res "Access-Control-Allow-Methods" "GET, POST, OPTIONS")
-                  (.vary res "Access-Control-Request-Headers")
-                  (when-let [headers (.get req "Access-Control-Request-Headers")]
-                    (.set res "Access-Control-Allow-Headers" headers))
-                  (.sendStatus res 204))
-                (next-handler)))
-            (.sendStatus res 403)))
-        (next-handler)))))
+      (if-not (trusted-host? allowed-names (.get req "Host"))
+        (.sendStatus res 403)
+        (if-some [origin (.get req "Origin")]
+          (let [^js url (parse-origin origin)
+                matches? (fn [host]
+                           (and host (= (.-host url)
+                                        (some-> (str (.-protocol url) "//" host) parse-origin .-host))))]
+            (if (and url (or (matches? (.get req "Host"))
+                             (matches? (some-> (.get req "X-Forwarded-Host") (str/split #",") first str/trim))
+                             (and debug? (#{"localhost" "127.0.0.1"} (.-hostname url)))
+                             (contains? allowed (.-origin url))))
+              (do
+                (.set res "Access-Control-Allow-Origin" origin)
+                (if (= "OPTIONS" (.-method req))
+                  (do
+                    (.set res "Access-Control-Allow-Methods" "GET, POST, OPTIONS")
+                    (.vary res "Access-Control-Request-Headers")
+                    (when-let [headers (.get req "Access-Control-Request-Headers")]
+                      (.set res "Access-Control-Allow-Headers" headers))
+                    (.sendStatus res 204))
+                  (next-handler)))
+              (.sendStatus res 403)))
+          (next-handler))))))
 
 (defn bind-host [host]
   (or (not-empty host) "127.0.0.1"))

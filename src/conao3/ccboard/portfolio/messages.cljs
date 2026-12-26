@@ -32,7 +32,7 @@
 
     "thinking"
     [:div {:class "mt-3 rounded-lg border border-yellow-700/20 bg-yellow-900/10 p-3"}
-     [:div.5.mb-2.flex.items-center.gap-1.text-xs.font-medium.text-yellow-600
+     [:div {:class "mb-2 flex items-center gap-1.5 text-xs font-medium text-yellow-600"}
       [:> lucide/Brain {:size 12}]
       "Thinking"]
      [:pre.text-xs.whitespace-pre-wrap.break-all.text-neutral-subdued-content (:thinking block)]]
@@ -41,7 +41,7 @@
     (let [result (get tool-results (:id block))]
       [:div.mt-3
        [:div {:class "rounded-lg border border-cyan-700/20 bg-cyan-900/10 p-3"}
-        [:div.5.mb-2.flex.items-center.gap-1.text-xs.font-medium.text-cyan-500
+        [:div {:class "mb-2 flex items-center gap-1.5 text-xs font-medium text-cyan-500"}
          [:> lucide/Terminal {:size 12}]
          (:name block)]
         [:div.mb-2.text-xs.text-neutral-subdued-content (str "ID: " (:id block))]

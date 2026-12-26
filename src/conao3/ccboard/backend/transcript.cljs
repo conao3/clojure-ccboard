@@ -75,7 +75,46 @@
     [block]
     [(:text block) (:thinking block) (:name block) (:input block) (:content block)]))
 
-(defn snippet [needle line]
+(defn- original-offset
+  "Offset in text of the character that lower-casing moved to offset in lowered."
+  [text lowered offset]
+  (if (= (count text) (count lowered))
+    offset
+    (loop [i 0
+           end 0]
+      (let [next-end (+ end (count (str/lower-case (.charAt text i))))]
+        (if (or (> next-end offset) (>= i (count text)))
+          i
+          (recur (inc i) next-end))))))
+
+(defn- cut-snippet [needle text]
+  (let [lowered (str/lower-case text)]
+    (when-let [start (str/index-of lowered needle)]
+      (let [first-idx (original-offset text lowered start)
+            last-idx (original-offset text lowered (+ start (count needle) -1))]
+        (subs text (max 0 (- first-idx 40)) (min (count text) (+ last-idx 61)))))))
+
+(defn- literal-needle?
+  "True when a match of needle in a displayed text also appears in the raw JSON.
+  Excluded are JSON punctuation and escapes, numbers and null, which
+  JSON.stringify can write differently, and sigma, whose lower case depends on
+  its neighbors."
+  [needle]
+  (not (or (re-find #"[\u0000-\u001f\u007f\"\\/{}\[\]:,\u03c3\u03c2]" needle)
+           (re-matches #"[-+.0-9e]*" needle)
+           (str/includes? "null" needle))))
+
+(defn- cannot-match?
+  "True when the raw record shows that no displayed text contains needle, so
+  that it need not be parsed. normalize adds text to Record and session_meta."
+  [needle line]
+  (and (not (str/includes? (str/lower-case line) needle))
+       (literal-needle? needle)
+       (not (str/includes? line "\\u"))
+       (not (str/includes? line "Record"))
+       (not (str/includes? line "session_meta"))))
+
+(defn- search-record [needle line]
   ;; Search decoded strings so escaped quotes and newlines match as displayed.
   (let [data (try (normalize (js->clj (js/JSON.parse line) :keywordize-keys true))
                   (catch :default _ nil))
@@ -86,7 +125,9 @@
                          [blocks]))]
     (some (fn [value]
             (when (some? value)
-              (let [text (if (string? value) value (js/JSON.stringify (clj->js value)))]
-                (when-let [start (str/index-of (str/lower-case text) needle)]
-                  (subs text (max 0 (- start 40)) (min (count text) (+ start (count needle) 60)))))))
+              (cut-snippet needle (if (string? value) value (js/JSON.stringify (clj->js value))))))
           (if (some some? fields) fields [line]))))
+
+(defn snippet [needle line]
+  (when-not (cannot-match? needle line)
+    (search-record needle line)))

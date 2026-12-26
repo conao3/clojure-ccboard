@@ -249,7 +249,7 @@
       (and (.-isLoading async-list) (zero? (count (.-items async-list)))) [:div.text-gray-600 "Loading..."]
       (.-error async-list) [:div.text-negative-1100 (str "Error: " (.-error async-list))]
       :else
-      [:div.flex.flex-col.gap-1
+      [:div.flex.h-full.flex-col.gap-1.overflow-auto
        {:ref scroll-container-ref
         :on-scroll (fn [_e] (check-scroll-and-load))}
        (for [^js project_ (.-items async-list)
@@ -401,15 +401,14 @@
   {:h1 (fn [props] (r/as-element [:h1.mt-4.mb-2.text-xl.font-bold.text-gray-900 (.-children props)]))
    :h2 (fn [props] (r/as-element [:h2.mt-3.mb-2.text-lg.font-bold.text-gray-900 (.-children props)]))
    :h3 (fn [props] (r/as-element [:h3.mt-2.mb-1.text-base.font-bold.text-gray-900 (.-children props)]))
-   :p (fn [props] (r/as-element [:p.last.mb-2:mb-0.text-gray-900 (.-children props)]))
+   :p (fn [props] (r/as-element [:p {:class "mb-2 text-gray-900 last:mb-0"} (.-children props)]))
    :ul (fn [props] (r/as-element [:ul.mb-2.list-inside.list-disc.text-gray-900 (.-children props)]))
    :ol (fn [props] (r/as-element [:ol.mb-2.list-inside.list-decimal.text-gray-900 (.-children props)]))
    :li (fn [props] (r/as-element [:li.mb-1 (.-children props)]))
-   :code (fn [props]
-           (if (.-inline props)
-             (r/as-element [:code.5.rounded.bg-gray-100.px-1.py-0.font-mono (.-children props)])
-             (r/as-element [:code.font-mono (.-children props)])))
-   :pre (fn [props] (r/as-element [:pre.bg-gray-100.p-3.rounded.overflow-x-auto.mb-2 (.-children props)]))
+   :code (fn [props] (r/as-element [:code {:class "rounded bg-gray-100 px-1 py-0.5 font-mono"} (.-children props)]))
+   ;; react-markdown renders a code block as code inside pre.
+   :pre (fn [props] (r/as-element [:pre {:class "mb-2 overflow-x-auto rounded bg-gray-100 p-3 [&_code]:bg-transparent [&_code]:p-0"}
+                                   (.-children props)]))
    :blockquote (fn [props] (r/as-element [:blockquote.border-l-4.border-gray-400.pl-4.italic.text-gray-700.mb-2 (.-children props)]))
    :a (fn [props] (r/as-element [:a.text-accent-1100.underline {:href (.-href props) :target "_blank"} (.-children props)]))
    :table (fn [props] (r/as-element [:table.mb-2.w-full.border-collapse (.-children props)]))
@@ -490,6 +489,11 @@
                                                          old-line-num
                                                          (inc new-line-num)
                                                          (conj result {:type :added :old-num nil :new-num new-line-num :content content}))
+                                              ;; "\\ No newline at end of file" is not a line of either file.
+                                              "\\" (recur (rest lines)
+                                                          old-line-num
+                                                          new-line-num
+                                                          (conj result {:type :note :old-num nil :new-num nil :content line}))
                                               (recur (rest lines)
                                                      (inc old-line-num)
                                                      (inc new-line-num)
@@ -503,19 +507,19 @@
                   ^{:key idx}
                   [:tr {:class (c.util/clsx {:bg-red-300.text-white (= :removed line-type)
                                              :bg-green-300.text-white (= :added line-type)
-                                             :bg-gray-50.text-gray-700 (= :context line-type)})}
+                                             :bg-gray-50.text-gray-700 (#{:context :note} line-type)})}
                    [:td.pr-2.text-right.select-none
                     {:class (c.util/clsx {:bg-red-400 (= :removed line-type)
                                           :bg-green-400 (= :added line-type)
-                                          :bg-gray-100.text-gray-500 (= :context line-type)})}
+                                          :bg-gray-100.text-gray-500 (#{:context :note} line-type)})}
                     (or old-num "")]
                    [:td.pr-2.text-right.select-none
                     {:class (c.util/clsx {:bg-red-400 (= :removed line-type)
                                           :bg-green-400 (= :added line-type)
-                                          :bg-gray-100.text-gray-500 (= :context line-type)})}
+                                          :bg-gray-100.text-gray-500 (#{:context :note} line-type)})}
                     (or new-num "")]
                    [:td.w-4.px-1.select-none
-                    (case line-type :removed "-" :added "+" :context " ")]
+                    (case line-type :removed "-" :added "+" (:context :note) " ")]
                    [:td.px-2.whitespace-pre content]])
                 all-lines)]]]))
         render-old-new
@@ -546,8 +550,9 @@
                  new-lines))]]]))]
     [:div.overflow-hidden.rounded.border.border-gray-300.font-mono.text-xs
      (when file-path
-       [:div.5.truncate.border-b.border-gray-300.bg-gray-100.px-3.py-1.text-gray-700
-        {:title file-path}
+       [:div
+        {:class "truncate border-b border-gray-300 bg-gray-100 px-3 py-1.5 text-gray-700"
+         :title file-path}
         file-path])
      (if (seq structured-patch)
        (render-structured-patch)
@@ -578,7 +583,7 @@
       :else
       (let [yaml-text (safe-yaml-dump raw-message)]
         [:div.group.relative.flex-1
-         [:div.group-hover.absolute.top-2.right-2.flex.gap-1.opacity-0:opacity-100.transition-opacity.z-10
+         [:div {:class "absolute top-2 right-2 z-10 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100"}
           [CopyButton {:text yaml-text :label "YAML" :class "bg-gray-300 text-gray-900"}]
           [CopyButton {:text raw-message :label "JSON" :class "bg-gray-300 text-gray-900"}]]
          [:pre.text-xs.whitespace-pre-wrap.break-all.bg-background-base.p-3.rounded.overflow-auto.text-gray-900.h-full.max-h-96.resize yaml-text]]))))
@@ -888,8 +893,9 @@
           (empty? results) "No matches"
           :else (for [{:keys [messageId index snippet] :as hit} results]
                   ^{:key messageId}
-                  [:button.hover.block.w-full.cursor-pointer.truncate.p-2.text-left:bg-gray-100
-                   {:on-click #(select! hit)}
+                  [:button
+                   {:class "block w-full cursor-pointer truncate p-2 text-left hover:bg-gray-100"
+                    :on-click #(select! hit)}
                    (str "#" (inc index) "  " snippet)]))])]))
 
 (defn- fetch-page [session-id start]
@@ -1026,13 +1032,17 @@
 
 (defonce url-initialized (atom false))
 
+(defn- select-from-url! []
+  (let [{:keys [project-id session-id]} (parse-url-path)]
+    (reset! selected-project-id (when project-id (js/btoa (str "Project:" project-id))))
+    (reset! selected-session-id (when session-id (js/btoa (str "Session:" project-id "/" session-id))))))
+
 (s/defn ^:private init-url! :- (s/eq nil)
   []
   (when-not @url-initialized
-    (when-let [{:keys [project-id session-id]} (parse-url-path)]
-      (reset! selected-project-id (js/btoa (str "Project:" project-id)))
-      (when session-id
-        (reset! selected-session-id (js/btoa (str "Session:" project-id "/" session-id)))))
+    (select-from-url!)
+    ;; Back and Forward change the URL without a page load.
+    (.addEventListener js/window "popstate" #(select-from-url!))
     (reset! url-initialized true))
   nil)
 

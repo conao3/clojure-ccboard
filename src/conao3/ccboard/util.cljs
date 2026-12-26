@@ -21,8 +21,19 @@
 (defn ->kebab-case-keyword-map [m]
   (cske/transform-keys csk/->kebab-case-keyword m))
 
+;; Transcript values can bring arbitrary keys, so the cache has a limit.
+(def ^:private camel-case-cache-limit 512)
+(def ^:private camel-case-cache (atom {}))
+
+(defn- camel-case-key [k]
+  (or (get @camel-case-cache k)
+      (let [converted (csk/->camelCaseKeyword k)]
+        (when (< (count @camel-case-cache) camel-case-cache-limit)
+          (swap! camel-case-cache assoc k converted))
+        converted)))
+
 (defn ->camelCaseKeywordMap [m]
-  (cske/transform-keys csk/->camelCaseKeyword m))
+  (cske/transform-keys camel-case-key m))
 
 (defn encode-id [node-type raw-id]
   (js/btoa (str node-type ":" raw-id)))

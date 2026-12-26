@@ -82,8 +82,13 @@ The HTTP server binds to `127.0.0.1` by default when `HOST` is unset or empty.
 To allow LAN access on all IPv4 interfaces, run `HOST=0.0.0.0 npx @conao3/ccboard`.
 Only do this on a trusted network because other devices may be able to read your session messages.
 
-GraphQL accepts requests without `Origin` and browser origins matching `Host` or
-the first `X-Forwarded-Host`. Proxies should overwrite that header. Development
+GraphQL accepts a request only when its `Host` is `localhost`, an IP address, or the
+host name of an origin in `CCBOARD_ALLOWED_ORIGINS`. This stops DNS rebinding, where a
+web page points its own domain name at your machine. To open ccboard through a host name
+such as `http://my-machine:3000`, add that origin to the variable.
+
+Of those requests, GraphQL accepts the ones without `Origin` and browser origins matching
+`Host` or the first `X-Forwarded-Host`. Proxies should overwrite that header. Development
 also allows `localhost` and `127.0.0.1` on any port. Set `CCBOARD_ALLOWED_ORIGINS`
 to a comma-separated list of extra origins such as `https://ui.example.com,http://localhost:8000`.
 
@@ -138,7 +143,7 @@ Then open http://localhost:8000/ in your browser.
 | `make build-css` | Build CSS with PostCSS |
 | `make repl` | Start Clojure REPL |
 | `make test` | Run all tests |
-| `make test-frontend` | Run frontend tests |
+| `make test-frontend` | Run frontend tests in headless Chrome or Chromium (`CHROME_BIN`, or found on `PATH`) |
 | `make test-backend` | Run backend tests |
 | `make test-lib` | Run shared library tests |
 | `make release` | Build release for frontend and backend |

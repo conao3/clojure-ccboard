@@ -3,15 +3,15 @@
    ["@apollo/server" :as apollo]
    ["express" :as express]
    ["node:fs" :as fs]
+   ["node:http" :as http]
    ["node:os" :as os]
    ["node:path" :as path]
    [cljs.test :refer [async deftest is testing]]
+   [clojure.string :as str]
    [conao3.ccboard.backend.core :as c.backend]
+   [conao3.ccboard.backend.transcript :as transcript]
    [conao3.ccboard.lib :as c.lib]
    [conao3.ccboard.util :as c.util]))
-
-(deftest sample-test
-  (is (= 1 1)))
 
 (deftest bind-host-test
   (testing "unset or empty HOST binds to IPv4 loopback"
@@ -537,3 +537,137 @@
                         (is (= [{:node {:sessionId "export.ndjson" :search [{:index 0}]}}]
                                (get-in projects [0 :node :sessions :edges])))))))))
      done)))
+
+
+(deftest untrusted-host-test
+  (testing "a request whose Host is an unknown DNS name is rejected, with or without Origin"
+    (async done
+      (let [app (express)]
+        (.use app (c.backend/origin-middleware false "https://ui.example.com")
+              (fn [_ ^js res] (.sendStatus res 200)))
+        (let [server (.listen app 0 "127.0.0.1")
+              status (fn [headers]
+                       (js/Promise.
+                        (fn [resolve! reject!]
+                          (-> (.get http #js {:host "127.0.0.1" :port (.-port (.address server))
+                                              :headers (clj->js headers)}
+                                    (fn [^js res]
+                                      (.resume res)
+                                      (resolve! (.-statusCode res))))
+                              (.on "error" reject!)))))
+              cases [[{"Host" "evil.test:3000"} 403]
+                     [{"Host" "evil.test:3000" "Origin" "http://evil.test:3000"} 403]
+                     [{"Host" "evil.test:3000" "Origin" "http://evil.test:3000"
+                       "X-Forwarded-Host" "evil.test:3000"} 403]
+                     [{"Host" "localhost.evil.test"} 403]
+                     [{"Host" "127.0.0.1.evil.test"} 403]
+                     [{"Host" "localhost:3000"} 200]
+                     [{"Host" "LOCALHOST:3000" "Origin" "http://localhost:3000"} 200]
+                     [{"Host" "192.0.2.1:3000" "Origin" "http://192.0.2.1:3000"} 200]
+                     [{"Host" "[::1]:3000"} 200]
+                     [{"Host" "ui.example.com"} 200]]]
+          (.on server "listening"
+               (fn []
+                 (-> (js/Promise.all
+                      (into-array (map (fn [[headers expected]]
+                                         (.then (status headers) #(is (= expected %) (pr-str headers))))
+                                       cases)))
+                     (.catch (fn [e] (is (nil? e))))
+                     (.finally (fn [] (.close server done)))))))))))
+
+(deftest unreadable-claude-json-test
+  (testing "a truncated ~/.claude.json is reported and does not hide the other sources"
+    (async done
+      (let [original-error js/console.error
+            errors (atom [])]
+        (synthetic-home
+         "ccboard-truncated-"
+         (fn [home]
+           (set! js/console.error #(swap! errors conj %))
+           (.mkdirSync fs (.join path home ".codex" "sessions") #js {:recursive true})
+           (.writeFileSync fs (.join path home ".claude.json") "{\"projects\":")
+           (-> (graphql-data (graphql-test-server) "{ projects { edges { node { name } } } }" {})
+               (.then (fn [data]
+                        (is (= ["Codex"] (mapv #(get-in % [:node :name]) (get-in data [:projects :edges]))))
+                        (is (= 1 (count @errors)))
+                        (is (.includes (str (first @errors)) ".claude.json"))))
+               (.finally #(set! js/console.error original-error))))
+         done)))))
+
+(deftest session-file-name-test
+  (testing "every session name can be listed and looked up, and an old ID stays the same"
+    (async done
+      (synthetic-home
+       "ccboard-names-"
+       (fn [home]
+         (let [server (graphql-test-server)
+               names ["plain" "50%25" "caf\u00e9" "100% \u3042"]
+               ids {"100% \u3042" "100%25%20%E3%81%82"}]
+           (run! #(write-session! home % (json-lines [{:uuid %}])) names)
+           (.writeFileSync fs (.join path home ".claude.json") "{\"projects\":{\"proj\":{}}}")
+           (.writeFileSync fs (.join path home ".claude" "history.jsonl") "{\"uuid\":\"outside\"}\n")
+           (-> (graphql-data server "{ projects { edges { node { sessions { edges { node {
+                                       id sessionId messages { edges { node { id messageId } } }
+                                     } } } } } } }" {})
+               (.then (fn [data]
+                        (let [sessions (map :node (get-in data [:projects :edges 0 :node :sessions :edges]))
+                              message #(get-in % [:messages :edges 0 :node])]
+                          (is (= (into {} (map (fn [n] [n (get ids n n)])) names)
+                                 (into {} (map (juxt (comp :messageId message) :sessionId)) sessions)))
+                          (js/Promise.all
+                           (into-array
+                            (map #(-> (graphql-data server message-node-query {:id (:id (message %))})
+                                      (.then (fn [{:keys [node]}]
+                                               (is (= (:messageId (message %)) (:messageId node))))))
+                                 sessions))))))
+               (.then (fn []
+                        (js/Promise.all
+                         (into-array
+                          (map #(-> (graphql-data server "query ($id: ID!) { node(id: $id) { id } }"
+                                                  {:id (c.util/encode-id "Session" (str "proj/" %))})
+                                    (.then (fn [data] (is (= {:node nil} data) %))))
+                               ["..%2Fhistory" "%2E%2E%2Fhistory" "%2E%2E" "%00" "%"]))))))))
+       done))))
+
+(deftest snippet-after-case-folding-test
+  (testing "characters that grow in lower case do not move the snippet off the match"
+    (let [text (str (.repeat "\u0130" 60) "needle" (.repeat "x" 80))]
+      (is (= (str (.repeat "\u0130" 40) "needle" (.repeat "x" 60))
+             (transcript/snippet "needle" (js/JSON.stringify #js {:content text}))))))
+  (is (= "a NEEDLE b" (transcript/snippet "needle" "{\"content\":\"a NEEDLE b\"}"))))
+
+(deftest search-prefilter-test
+  (testing "skipping a record never loses a match that parsing the record would find"
+    (let [lines ["{\"content\":{\"v\":1e400}}"
+                 "{\"content\":{\"v\": 1e3, \"w\": 1.0, \"x\": [1, 2], \"y\": 100000000000000000000000}}"
+                 "{\"content\":\"a\\/b \\\\ c\\td\\ne\\\"f\"}"
+                 "{\"content\":{\"k\":\"tab\\tnew\\nline \\\"q\\\"\"}}"
+                 "{\"content\":\"\\u3042 \\u0041bc\"}"
+                 "{\"content\":\"\\n\u03a3 x \u0391\u03a3\"}"
+                 "{\"content\":{\"a/b\":true,\"c\":null}}"
+                 "{\"content\":\"\u0130stanbul \u3053\u3093\u306b\u3061\u306f\"}"
+                 "{\"Record\":\"event\",\"Dialect\":\"claude\",\"EventType\":\"assistant\",\"Payload\":{\"Chars\":17}}"
+                 "{\"Record\":\"summary\",\"ParsedLines\":1,\"SkippedCount\":0}"
+                 "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/demo\"}}"
+                 "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"shell\",\"arguments\":\"{\\\"n\\\": 1e2, \\\"cmd\\\": \\\"p\\\\nwd\\\"}\"}}"
+                 "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Hello World\"}]}}"
+                 "{\"uuid\":\"only\"}"
+                 "broken Line"]
+          displayed (mapcat (fn [line]
+                              [(str/lower-case line)
+                               (some-> (#'transcript/search-record "" line) str/lower-case)])
+                            lines)
+          ;; Every short part of a raw or displayed text, and some fixed needles.
+          needles (into #{"null" "1000" "100" "e" "e+23" ":1" "[1,2]" "1,2" "codex" "event" "17 chars"
+                          "parsed, 1" "skipped" "/" "\\" "\t" "\n" "\"" "\u3042" "abc" "\u03c3" "\u03b1\u03c2"
+                          "i\u0307stanbul" "hello world" "a/b" "\"v\":null" "absent"}
+                        (for [text (remove nil? displayed)
+                              size [1 3]
+                              start (range (inc (- (count text) size)))]
+                          (subs text start (+ start size))))]
+      (is (< 200 (count needles)))
+      (is (empty? (for [line lines
+                        needle needles
+                        :when (not= (#'transcript/search-record needle line) (transcript/snippet needle line))]
+                    [needle line])))
+      (is (#'transcript/cannot-match? "absent" (last (butlast lines)))))))

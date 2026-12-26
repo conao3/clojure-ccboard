@@ -60,6 +60,7 @@ dist:
 .PHONY: test-frontend
 test-frontend:
 	pnpm exec shadow-cljs compile test-frontend
+	node tools/run-browser-tests/index.mjs target/test/frontend
 
 .PHONY: test-backend
 test-backend:
@@ -73,9 +74,10 @@ test-lib:
 
 .PHONY: test
 test:
-	${MAKE} test-frontend
-	${MAKE} test-backend
-	${MAKE} test-lib
+	pnpm exec shadow-cljs compile test-lib test-backend test-frontend --config-merge '{:autorun false}'
+	node target/test/lib/test.js
+	node target/test/backend/test.js
+	node tools/run-browser-tests/index.mjs target/test/frontend
 
 .PHONY: run-backend
 run-backend:
@@ -106,10 +108,10 @@ ci-frontend:
 
 .PHONY: ci-integration
 ci-integration:
+	${MAKE} lint
 	${MAKE} ci-frontend
 	${MAKE} validate-graphql
-	${MAKE} test-lib
-	${MAKE} test-backend
+	${MAKE} test
 
 .PHONY: clean
 clean:
