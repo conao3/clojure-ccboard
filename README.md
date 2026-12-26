@@ -53,7 +53,10 @@ The screenshots show demo data in the dark theme.
 
 ## Server configuration
 
-Set `HOST=127.0.0.1` to bind only to local IPv4. Unset, Node uses its default listen address.
+The HTTP server binds to `127.0.0.1` by default when `HOST` is unset or empty.
+To allow LAN access on all IPv4 interfaces, run `HOST=0.0.0.0 npx @conao3/ccboard`.
+Only do this on a trusted network because other devices may be able to read your session messages.
+
 GraphQL accepts requests without `Origin` and browser origins matching `Host` or
 the first `X-Forwarded-Host`. Proxies should overwrite that header. Development
 also allows `localhost` and `127.0.0.1` on any port. Set `CCBOARD_ALLOWED_ORIGINS`

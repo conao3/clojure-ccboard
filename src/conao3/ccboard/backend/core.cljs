@@ -263,6 +263,9 @@
             (.sendStatus res 403)))
         (next-handler)))))
 
+(defn bind-host [host]
+  (or (not-empty host) "127.0.0.1"))
+
 (s/defn start-server :- (s/eq nil)
   []
   (let [type-defs (shadow.resource/inline "schema.graphql")
@@ -287,9 +290,7 @@
                      ;; Serve index.html for all non-API routes (SPA support)
                      ;; Express 5 requires named wildcard parameter
                      (.get app "{*path}" (spa-fallback-handler public-dir))))
-                 (let [server (if-let [host (not-empty js/process.env.HOST)]
-                                (.listen app port host)
-                                (.listen app port))]
+                 (let [server (.listen app port (bind-host js/process.env.HOST))]
                    (reset! server-state {:server server :api-server api-server :admin-server admin-server})
                    (if goog.DEBUG
                      (do

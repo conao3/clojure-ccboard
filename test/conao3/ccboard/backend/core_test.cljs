@@ -13,6 +13,14 @@
 (deftest sample-test
   (is (= 1 1)))
 
+(deftest bind-host-test
+  (testing "unset or empty HOST binds to IPv4 loopback"
+    (is (= "127.0.0.1" (c.backend/bind-host nil)))
+    (is (= "127.0.0.1" (c.backend/bind-host ""))))
+  (testing "explicit HOST selects the requested interface"
+    (is (= "0.0.0.0" (c.backend/bind-host "0.0.0.0")))
+    (is (= "192.0.2.1" (c.backend/bind-host "192.0.2.1")))))
+
 (deftest tool-use-id-resolver-test
   (testing "resolves tool_use_id of the blocks converted to camelCase keys"
     (let [block (-> {:type "tool_result" :tool_use_id "tool-1"}
