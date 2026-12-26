@@ -51,6 +51,14 @@ The code button that appears when you hover over a message opens its raw data, w
 
 The screenshots show demo data in the dark theme.
 
+## Server configuration
+
+Set `HOST=127.0.0.1` to bind only to local IPv4. Unset, Node uses its default listen address.
+GraphQL accepts requests without `Origin` and browser origins matching `Host` or
+the first `X-Forwarded-Host`. Proxies should overwrite that header. Development
+also allows `localhost` and `127.0.0.1` on any port. Set `CCBOARD_ALLOWED_ORIGINS`
+to a comma-separated list of extra origins such as `https://ui.example.com,http://localhost:8000`.
+
 ## Reading session messages with GraphQL
 
 Use `first` and `after` to read forward, or `last` and `before` to read the latest

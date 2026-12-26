@@ -798,24 +798,30 @@
      [:div.truncate.text-xs.text-gray-600 (:message-id message)]]]
    [RawDetails {:message-id (:id message)}]])
 
-(s/defn SafeRenderMessage :- (s/maybe c.schema/Hiccup)
+(s/defn RenderMessage :- (s/maybe c.schema/Hiccup)
   [{:keys [message tool-results]} :- {:message s/Any :tool-results s/Any}]
-  (try
-    (case (:typename message)
-      "AssistantMessage" [AssistantMessage {:message message :tool-results tool-results}]
-      "UserMessage" [UserMessage {:message message}]
-      "UnknownMessage" [UnknownMessage {:message message}]
-      "BrokenMessage" [BrokenMessage {:message message}]
-      "FileHistorySnapshotMessage" [FileHistorySnapshotMessage {:message message}]
-      "QueueOperationMessage" [QueueOperationMessage {:message message}]
-      "SystemMessage" [SystemMessageItem {:message message}]
-      "SummaryMessage" [SummaryMessageItem {:message message}])
-    (catch :default e
-      [:div
-       [:div.rounded.bg-negative-700.p-3.text-negative-1400
-        [:div.flex.items-center.gap-2.text-xs
-         [:> lucide/AlertTriangle {:size 12}]
-         [:span (str "Render error: " (.-message e))]]]])))
+  (case (:typename message)
+    "AssistantMessage" [AssistantMessage {:message message :tool-results tool-results}]
+    "UserMessage" [UserMessage {:message message}]
+    "UnknownMessage" [UnknownMessage {:message message}]
+    "BrokenMessage" [BrokenMessage {:message message}]
+    "FileHistorySnapshotMessage" [FileHistorySnapshotMessage {:message message}]
+    "QueueOperationMessage" [QueueOperationMessage {:message message}]
+    "SystemMessage" [SystemMessageItem {:message message}]
+    "SummaryMessage" [SummaryMessageItem {:message message}]))
+
+(def SafeRenderMessage
+  (r/create-class
+   {:display-name "SafeRenderMessage"
+    :get-initial-state (fn [_] #js {:failed false})
+    :get-derived-state-from-error (fn [_] #js {:failed true})
+    :render (fn [^js this]
+              (if (.. this -state -failed)
+                [:div.rounded.bg-negative-700.p-3.text-negative-1400
+                 [:div.flex.items-center.gap-2.text-xs
+                  [:> lucide/AlertTriangle {:size 12}]
+                  [:span "Unable to render this message."]]]
+                [RenderMessage (r/props this)]))}))
 
 (s/defn MessageList :- c.schema/Hiccup
   []
@@ -881,8 +887,8 @@
           (if (empty? messages)
             [:div.text-gray-600 "No messages"]
             [:<>
-             (for [[idx message] (map-indexed vector messages)]
-               ^{:key idx}
+             (for [message messages]
+               ^{:key (:id message)}
                [SafeRenderMessage {:message message
                                    :tool-results tool-results}])
              (when (.-isLoading async-list)
@@ -941,10 +947,10 @@
    [:div.h-screen.bg-background-layer-2.text-sm.text-neutral-content.scheme-dark
     [:f> MainContent]]])
 
-(defonce root (-> js/document (.getElementById "app") reagent.dom.client/create-root))
+(defonce root (delay (reagent.dom.client/create-root (.getElementById js/document "app"))))
 
 (s/defn start :- (s/eq nil)
   {:dev/after-load true}
   []
-  (reagent.dom.client/render root [App])
+  (reagent.dom.client/render @root [App])
   nil)

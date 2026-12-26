@@ -371,3 +371,35 @@
                           (is (= backups (parse (get-in nodes [0 :snapshot :trackedFileBackups]))))
                           (is (= input (parse (get-in nodes [1 :message :content 0 :input]))))))))))
        done))))
+
+(deftest origin-middleware-test
+  (async done
+    (let [app (express)
+          ok (fn [_ ^js res] (.sendStatus res 200))]
+      (.use app "/api/graphql" (c.backend/origin-middleware false "https://one.test, https://two.test") ok)
+      (.use app "/admin/apollo" (c.backend/origin-middleware true nil) ok)
+      (let [server (.listen app 0 "127.0.0.1")]
+        (.on server "listening"
+             (fn []
+               (let [base (str "http://127.0.0.1:" (.-port (.address server)))
+                     check (fn [path origin status & [headers method]]
+                             (-> (js/fetch (str base path)
+                                           #js {:method (or method "GET")
+                                                :headers (clj->js (cond-> headers origin (assoc "Origin" origin)))})
+                                 (.then (fn [^js res]
+                                          (is (= status (.-status res)) origin)
+                                          (is (= (when-not (= 403 status) origin)
+                                                 (.get (.-headers res) "access-control-allow-origin")))))))
+                     api "/api/graphql"]
+                 (-> (js/Promise.all
+                      #js [(check api "https://foreign.test" 403)
+                           (check api "null" 403)
+                           (check api nil 200 {})
+                           (check api base 200)
+                           (check api "https://board.test" 200 {"X-Forwarded-Host" "BOARD.test:443"})
+                           (check api "http://localhost:8000" 403)
+                           (check api "https://two.test" 204 {} "OPTIONS")
+                           (check "/admin/apollo" "http://localhost:8000" 200)
+                           (check "/admin/apollo" "http://127.0.0.1:8000" 200)])
+                     (.catch (fn [e] (is false (str e))))
+                     (.finally (fn [] (.close server done)))))))))))

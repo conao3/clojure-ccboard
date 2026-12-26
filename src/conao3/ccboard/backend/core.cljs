@@ -4,7 +4,6 @@
    ["@apollo/server/plugin/disabled" :as apollo.plugin.disabled]
    ["@apollo/server/plugin/landingPage/default" :as apollo.landing]
    ["@as-integrations/express5" :as apollo.express]
-   ["cors" :as cors]
    ["express" :as express]
    ["node:fs" :as fs]
    ["node:os" :as os]
@@ -232,6 +231,38 @@
   ;; In release mode, static files are at ../public relative to this script
   (.join path js/__dirname ".." "public"))
 
+(defn- parse-origin [value]
+  (when (and value (re-matches #"https?://[^/?#@\\\s]+" (str/lower-case value)))
+    (try (js/URL. value)
+         (catch :default _ nil))))
+
+(defn origin-middleware [debug? allowed-origins]
+  (let [allowed (into #{} (keep #(some-> (str/trim %) parse-origin .-origin))
+                      (str/split (or allowed-origins "") #","))]
+    (fn [^js req ^js res next-handler]
+      (.vary res "Origin")
+      (if-some [origin (.get req "Origin")]
+        (let [^js url (parse-origin origin)
+              matches? (fn [host]
+                         (and host (= (.-host url)
+                                      (some-> (str (.-protocol url) "//" host) parse-origin .-host))))]
+          (if (and url (or (matches? (.get req "Host"))
+                           (matches? (some-> (.get req "X-Forwarded-Host") (str/split #",") first str/trim))
+                           (and debug? (#{"localhost" "127.0.0.1"} (.-hostname url)))
+                           (contains? allowed (.-origin url))))
+            (do
+              (.set res "Access-Control-Allow-Origin" origin)
+              (if (= "OPTIONS" (.-method req))
+                (do
+                  (.set res "Access-Control-Allow-Methods" "GET, POST, OPTIONS")
+                  (.vary res "Access-Control-Request-Headers")
+                  (when-let [headers (.get req "Access-Control-Request-Headers")]
+                    (.set res "Access-Control-Allow-Headers" headers))
+                  (.sendStatus res 204))
+                (next-handler)))
+            (.sendStatus res 403)))
+        (next-handler)))))
+
 (s/defn start-server :- (s/eq nil)
   []
   (let [type-defs (shadow.resource/inline "schema.graphql")
@@ -242,12 +273,13 @@
                                                      :resolvers resolvers
                                                      :plugins [(apollo.landing/ApolloServerPluginLandingPageLocalDefault)]}))
         app (express)
+        check-origin (origin-middleware goog.DEBUG js/process.env.CCBOARD_ALLOWED_ORIGINS)
         port (if goog.DEBUG 4000 3000)]
     (-> (js/Promise.all #js [(.start api-server) (when goog.DEBUG (.start admin-server))])
         (.then (fn []
-                 (.use app "/api/graphql" (cors) (express/json) (apollo.express/expressMiddleware api-server))
+                 (.use app "/api/graphql" check-origin (express/json) (apollo.express/expressMiddleware api-server))
                  (when goog.DEBUG
-                   (.use app "/admin/apollo" (cors) (express/json) (apollo.express/expressMiddleware admin-server)))
+                   (.use app "/admin/apollo" check-origin (express/json) (apollo.express/expressMiddleware admin-server)))
                  ;; In release mode, serve static files
                  (when-not goog.DEBUG
                    (let [public-dir (get-public-dir)]
@@ -255,7 +287,9 @@
                      ;; Serve index.html for all non-API routes (SPA support)
                      ;; Express 5 requires named wildcard parameter
                      (.get app "{*path}" (spa-fallback-handler public-dir))))
-                 (let [server (.listen app port)]
+                 (let [server (if-let [host (not-empty js/process.env.HOST)]
+                                (.listen app port host)
+                                (.listen app port))]
                    (reset! server-state {:server server :api-server api-server :admin-server admin-server})
                    (if goog.DEBUG
                      (do
