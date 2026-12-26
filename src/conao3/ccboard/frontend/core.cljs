@@ -100,13 +100,15 @@
   nil)
 
 (def session-messages-query
-  (apollo/gql "query SessionMessages($id: ID!, $first: Int, $after: String) {
+  (apollo/gql "query SessionMessages($id: ID!, $first: Int, $after: String, $last: Int) {
     node(id: $id) {
       ... on Session {
         id
         sessionId
-        messages(first: $first, after: $after) {
+        revision
+        messages(first: $first, after: $after, last: $last) {
           pageInfo {
+            startCursor
             hasNextPage
             endCursor
           }
@@ -274,6 +276,14 @@
         (< diff-days 7) (str diff-days " days ago")
         :else (.toLocaleDateString date "en-US" #js {:month "short" :day "numeric"})))))
 
+(defn- session-label [id]
+  (try
+    (let [parts (str/split (js/decodeURIComponent id) #"/")]
+      (if (and (= "output.jsonl" (last parts)) (next parts))
+        (last (butlast parts))
+        (last parts)))
+    (catch :default _ id)))
+
 (s/defn SessionItem :- c.schema/Hiccup
   [{:keys [session active on-click]} :- {:session s/Any :active s/Bool :on-click s/Any}]
   [:> rac/Button
@@ -287,8 +297,8 @@
      {:class (c.util/clsx {:bg-positive-900 active
                            :bg-gray-400 (not active)})}]
     [:span.flex-1.truncate.font-medium.text-gray-900
-     (subs (:sessionId session) 0 (min 24 (count (:sessionId session))))
-     "..."]
+     {:title (:sessionId session)}
+     (session-label (:sessionId session))]
     [:span.text-xs.text-gray-600 (format-relative-date (:createdAt session))]]])
 
 (s/defn ^:private parse-session-node :- c.schema/Session
@@ -302,7 +312,7 @@
 
 (s/defn SessionsList :- c.schema/Hiccup
   [{:keys [project-id on-select-session]} :- {:project-id (s/maybe s/Str) :on-select-session s/Any}]
-  (let [scroll-container-ref (react/useRef nil)
+  (let [has-more (react/useRef false)
         project-id-ref (react/useRef project-id)
         current-session-id @selected-session-id
         async-list (stately/useAsyncList
@@ -318,6 +328,7 @@
                                                           edges (-> data .-node .-sessions .-edges)
                                                           page-info (-> data .-node .-sessions .-pageInfo)
                                                           items (mapv #(parse-session-node (.-node %)) edges)]
+                                                      (set! (.-current has-more) (.-hasNextPage page-info))
                                                       (clj->js {:items items
                                                                 :cursor (when (.-hasNextPage page-info)
                                                                           (.-endCursor page-info))})))))))))})]
@@ -333,13 +344,14 @@
       (.-error async-list) [:div.text-negative-1100 (str "Error: " (.-error async-list))]
       :else
       [:div.flex-1.overflow-x-hidden.overflow-y-auto.pb-2
-       {:ref scroll-container-ref}
        (for [^js session (.-items async-list)]
          (let [s {:typename "Session" :id (.-id session) :projectId (.-projectId session) :sessionId (.-sessionId session) :createdAt (.-createdAt session)}]
            ^{:key (:id s)}
            [SessionItem {:session s
                          :active (= (:id s) current-session-id)
                          :on-click #(on-select-session s)}]))
+       (when (and (.-current has-more) (not (.-isLoading async-list)))
+         [:button.w-full.cursor-pointer.p-2.underline {:on-click #(.loadMore async-list)} "More sessions"])
        (when (.-isLoading async-list)
          [:div.flex.items-center.justify-center.py-4.text-gray-600
           [:> lucide/Loader2 {:size 16 :class "animate-spin"}]])])))
@@ -550,7 +562,7 @@
 
 (defn ^:private RawDetailsContent
   [{:keys [message-id]}]
-  (let [result (apollo.react/useQuery message-raw-query #js {:variables #js {:id message-id}})
+  (let [result (apollo.react/useQuery message-raw-query #js {:fetchPolicy "no-cache" :variables #js {:id message-id}})
         loading (.-loading result)
         node (some-> result .-data .-node)
         raw-message (some-> ^js node .-rawMessage)]
@@ -717,7 +729,9 @@
        (when subtype
          [:div.flex-shrink-0.text-xs.text-gray-600 subtype])
        (when timestamp
-         [:div.truncate.text-xs.text-gray-500 timestamp])]]
+         [:div.truncate.text-xs.text-gray-500 timestamp])]
+      (when-let [text (:system-content message)]
+        [:div.text-sm.break-all.whitespace-pre-wrap text])]
      [RawDetails {:message-id (:id message)}]]))
 
 (s/defn SummaryMessageItem :- c.schema/Hiccup
@@ -823,78 +837,181 @@
                   [:span "Unable to render this message."]]]
                 [RenderMessage (r/props this)]))}))
 
-(s/defn MessageList :- c.schema/Hiccup
-  []
-  (let [session-id @selected-session-id
-        scroll-container-ref (react/useRef nil)
-        session-id-ref (react/useRef session-id)
-        has-next-page-ref (react/useRef false)
-        async-list (stately/useAsyncList
-                    #js {:load (fn [^js opts]
-                                 (let [sid (.-current session-id-ref)]
-                                   (if (nil? sid)
-                                     (js/Promise.resolve (clj->js {:items []}))
-                                     (let [cursor (.-cursor opts)]
-                                       (-> (.query apollo-client (clj->js {:query session-messages-query
-                                                                           :variables {:id sid :first 20 :after cursor}}))
-                                           (.then (fn [^js result]
-                                                    (let [data (.-data result)
-                                                          edges (-> data .-node .-messages .-edges)
-                                                          page-info (-> data .-node .-messages .-pageInfo)]
-                                                      (set! (.-current has-next-page-ref) (.-hasNextPage page-info))
-                                                      #js {:items (map #(.-node %) edges)
-                                                           :cursor (when (.-hasNextPage page-info)
-                                                                     (.-endCursor page-info))}))))))))})
-        check-scroll-and-load (fn []
-                                (when-let [container (.-current scroll-container-ref)]
-                                  (let [scroll-top (.-scrollTop container)
-                                        scroll-height (.-scrollHeight container)
-                                        client-height (.-clientHeight container)
-                                        threshold 200]
-                                    (when (and (not (.-isLoading async-list))
-                                               (> (+ scroll-top client-height threshold) scroll-height))
-                                      (.loadMore async-list)))))]
+(def revision-query
+  (apollo/gql "query Revision($id: ID!) {
+    node(id: $id) { ... on Session { revision } }
+  }"))
+
+(def search-query
+  (apollo/gql "query Search($id: ID!, $text: String!) {
+    node(id: $id) { ... on Session { search(text: $text) { messageId index snippet } } }
+  }"))
+
+(defn- Search [{:keys [session-id revision select!]}]
+  (let [[text set-text] (react/useState "")
+        [results set-results] (react/useState nil)
+        needle (str/trim text)]
     (react/useEffect
      (fn []
-       (set! (.-current session-id-ref) session-id)
-       (when session-id (.reload async-list))
-       js/undefined)
-     #js [session-id])
+       (let [active? (atom true)
+             timer (when (seq needle)
+                     (js/setTimeout
+                      (fn []
+                        (-> (.query apollo-client
+                                    #js {:query search-query :fetchPolicy "no-cache"
+                                         :variables #js {:id session-id :text needle}})
+                            (.then (fn [^js response]
+                                     (when @active?
+                                       (set-results (some-> response .-data .-node .-search
+                                                            (js->clj :keywordize-keys true))))))
+                            (.catch #(when @active? (set-results :error)))))
+                      250))]
+         (fn []
+           (reset! active? false)
+           (js/clearTimeout timer))))
+     #js [needle revision session-id])
+    [:div.mr-4.mb-3
+     [:input.w-full.rounded.border.border-gray-300.bg-background-base.p-2
+      {:type "search" :aria-label "Search session" :placeholder "Search session"
+       :value text
+       :on-change (fn [e]
+                    (let [value (.. e -target -value)]
+                      (when (not= needle (str/trim value))
+                        (set-results nil)
+                        (select! nil))
+                      (set-text value)))}]
+     (when (seq needle)
+       [:div.max-h-40.overflow-auto.text-sm
+        (cond
+          (= :error results) "Search failed"
+          (nil? results) "Searching..."
+          (empty? results) "No matches"
+          :else (for [{:keys [messageId index snippet] :as hit} results]
+                  ^{:key messageId}
+                  [:button.hover.block.w-full.cursor-pointer.truncate.p-2.text-left:bg-gray-100
+                   {:on-click #(select! hit)}
+                   (str "#" (inc index) "  " snippet)]))])]))
+
+(defn- fetch-page [session-id start]
+  (-> (.query apollo-client
+              #js {:query session-messages-query :fetchPolicy "no-cache"
+                   :variables #js {:id session-id :first (when start 20) :last (when-not start 20)
+                                   :after (when (and start (pos? start)) (c.util/encode-cursor (dec start)))}})
+      (.then (fn [^js response]
+               (let [node (.. response -data -node)
+                     page (.-messages node)]
+                 {:start (or (c.util/decode-cursor (.. page -pageInfo -startCursor)) 0)
+                  :revision (.-revision node)
+                  :more? (.. page -pageInfo -hasNextPage)
+                  :items (mapv #(-> % .-node js->clj c.util/->kebab-case-keyword-map)
+                               (.-edges page))})))))
+
+(defn- near-bottom? [container distance]
+  (and container
+       (>= (+ (.-scrollTop container) (.-clientHeight container) distance)
+           (.-scrollHeight container))))
+
+(defn MessageList [{:keys [session-id revision]}]
+  (let [container (react/useRef nil)
+        [page set-page] (react/useState {:offset 0 :items []})
+        {:keys [items offset more?]} page
+        [request set-request] (react/useState {:start 0 :prefix []})
+        [error set-error] (react/useState nil)
+        [target set-target] (react/useState nil)
+        end (+ offset (count items))
+        select! (fn [hit]
+                  (set-target hit)
+                  (when (and hit (not (<= offset (:index hit) (dec end))))
+                    (set-request {:start (max 0 (- (:index hit) 5)) :prefix []})))
+        load-more! (fn []
+                     (when (and more? (nil? request) (not error)
+                                (near-bottom? (.-current container) 200))
+                       (set-request {:start end :prefix items})))
+        tool-results (c.lib/messages->tool-results items)
+        selected? (and target (<= offset (:index target) (dec end)))]
     (react/useEffect
      (fn []
-       (check-scroll-and-load)
+       (let [active? (atom true)]
+         (when request
+           (let [{:keys [start prefix tail?]} request]
+             (-> (fetch-page session-id start)
+                 (.then (fn [result]
+                          (when @active?
+                            (let [follow? (or (nil? start) (and tail? (near-bottom? (.-current container) 24)))
+                                  retained (if (seq (:items result)) prefix [])]
+                              (set-page (assoc result
+                                               :offset (- (:start result) (count retained))
+                                               :checked revision
+                                               :items (into retained (:items result))
+                                               :follow? follow?))
+                              (set-error nil)
+                              (set-request nil)))))
+                 (.catch (fn [e]
+                           (when @active?
+                             (set-error (str e))
+                             (set-request nil)))))))
+         #(reset! active? false)))
+     #js [request session-id])
+    (react/useLayoutEffect
+     (fn []
+       (when (and (:follow? page) (not target))
+         (let [el (.-current container)]
+           (set! (.-scrollTop el) (.-scrollHeight el))))
+       (load-more!)
        js/undefined)
-     #js [(count (.-items async-list)) (.-isLoading async-list)])
-    (let [messages (for [^js item (.-items async-list)]
-                     (-> item js->clj c.util/->kebab-case-keyword-map))
-          has-next-page (.-current has-next-page-ref)
-          tool-results (c.lib/messages->tool-results messages)
-          message-count (count messages)
-          tool-call-count (c.lib/count-tool-calls messages)]
-      (cond
-        (nil? session-id) [:div.flex.flex-1.items-center.justify-center.text-gray-600 "Select a session to view messages"]
-        (and (.-isLoading async-list) (zero? (count messages))) [:div.flex.flex-1.items-center.justify-center.text-gray-600 "Loading messages..."]
-        (.-error async-list) [:div.flex.flex-1.items-center.justify-center.text-negative-1100 (str "Error: " (.-error async-list))]
-        :else
-        [:div.flex.min-w-0.flex-1.flex-col.overflow-hidden
-         [:div.flex.shrink-0.items-center.gap-4.pb-4.text-gray-600
-          [:span (str message-count " messages" (when has-next-page "+"))]
-          [:span "•"]
-          [:span (str tool-call-count " tool calls")]]
-         [:div.flex.min-w-0.flex-1.flex-col.gap-4.overflow-auto.pr-4.pl-2
-          {:ref scroll-container-ref
-           :on-scroll (fn [_e] (check-scroll-and-load))}
-          (if (empty? messages)
-            [:div.text-gray-600 "No messages"]
-            [:<>
-             (for [message messages]
-               ^{:key (:id message)}
-               [SafeRenderMessage {:message message
-                                   :tool-results tool-results}])
-             (when (.-isLoading async-list)
-               [:div.flex.items-center.justify-center.py-4.text-gray-600
-                [:> lucide/Loader2 {:size 20 :class "mr-2 animate-spin"}]
-                "Loading more..."])])]]))))
+     #js [page])
+    (react/useEffect
+     (fn []
+       ;; Re-read the final record in case the previous EOF split a JSON write.
+       ;; A page can be newer than the last poll. Check each poll value once.
+       (when (and revision (:revision page) (not= revision (:revision page))
+                  (not= revision (:checked page))
+                  (not more?) (nil? request) (not error))
+         (let [prefix (if (seq items) (pop items) [])]
+           (set-request {:start (+ offset (count prefix)) :prefix prefix :tail? true})))
+       js/undefined)
+     #js [revision page request error])
+    (react/useLayoutEffect
+     (fn []
+       (when selected?
+         (when-let [anchor (.getElementById js/document (:messageId target))]
+           (.scrollIntoView anchor #js {:block "center"})))
+       js/undefined)
+     #js [target selected?])
+    [:div.flex.min-w-0.flex-1.flex-col.overflow-hidden
+     [:f> Search {:session-id session-id :revision revision :select! select!}]
+     [:div.flex.shrink-0.items-center.gap-4.pb-4.text-gray-600
+      (when (pos? offset)
+        [:button.cursor-pointer.underline
+         {:on-click #(do (set-target nil) (set-request {:start 0 :prefix []}))}
+         "Back to start"])
+      (when more?
+        [:button.cursor-pointer.underline
+         {:on-click #(do (set-target nil) (set-request {:start nil :prefix []}))}
+         "Jump to live"])
+      [:span (str end " messages" (when more? "+"))]
+      [:span (str (c.lib/count-tool-calls items) " tool calls")]
+      (when (and revision (not more?) (not error)) [:span.text-positive-900 "Live"])]
+     (when error
+       [:button.text-negative-1100 {:on-click #(set-request {:start offset :prefix []})}
+        (str error " - Retry")])
+     [:div.flex.min-w-0.flex-1.flex-col.gap-4.overflow-auto.pr-4.pl-2
+      {:ref container :on-scroll load-more!}
+      (when (and (empty? items) (not request)) [:div.text-gray-600 "No messages"])
+      (for [message items
+            :let [active (= (:id message) (:messageId target))]]
+        ^{:key (:id message)}
+        [:div.shrink-0 {:id (:id message)
+                        :class (when active "rounded bg-notice-200 p-2 ring-2 ring-notice-700")}
+         (when active [:mark.block.whitespace-pre-wrap.break-all (:snippet target)])
+         [SafeRenderMessage {:message message :tool-results tool-results}]])
+      (when (and request (not (:tail? request))) [:div.text-gray-600 "Loading messages..."])]]))
+
+(defn- LiveSession [session-id]
+  (let [result (apollo.react/useQuery revision-query
+                                      #js {:variables #js {:id session-id}
+                                           :pollInterval 2000 :fetchPolicy "no-cache"})]
+    [:f> MessageList {:session-id session-id :revision (some-> result .-data .-node (aget "revision"))}]))
 
 (s/defn MessagesPanel :- c.schema/Hiccup
   [{:keys [session-title]} :- {:session-title (s/maybe s/Str)}]
@@ -903,7 +1020,9 @@
     [:div.flex.items-center.gap-2
      [:h2.truncate.text-base.font-medium.text-gray-900 (or session-title "Select a session")]]]
    [:div.flex.min-w-0.flex-1.flex-col.overflow-hidden.pt-6.pl-6
-    [:f> MessageList]]])
+    (if-let [sid @selected-session-id]
+      ^{:key sid} [:f> LiveSession sid]
+      [:div.flex.flex-1.items-center.justify-center.text-gray-600 "Select a session to view messages"])]])
 
 (defonce url-initialized (atom false))
 
@@ -926,7 +1045,7 @@
                         (try
                           (let [decoded (js/atob current-session-id)
                                 parts (.split decoded "/")]
-                            (aget parts (dec (.-length parts))))
+                            (session-label (aget parts (dec (.-length parts)))))
                           (catch :default _ nil)))]
     [:div.flex.h-full
      [:f> Sidebar {:on-select-project (fn [project]

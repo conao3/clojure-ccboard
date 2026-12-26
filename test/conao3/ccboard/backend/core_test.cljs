@@ -130,15 +130,17 @@
 (defn- synthetic-home [prefix test-fn done]
   (let [home (make-temp-dir prefix)
         env (.-env js/process)
-        original-home (aget env "HOME")]
+        vars ["HOME" "CODEX_HOME" "CCBOARD_INSPECT_DIR" "CAGENT_SESSION_DIR"]
+        saved (mapv #(aget env %) vars)]
+    (doseq [k vars] (js-delete env k))
+    (aset env "CAGENT_SESSION_DIR" (.join path home "sessions"))
     (aset env "HOME" home)
     (-> (js/Promise.resolve nil)
         (.then #(test-fn home))
         (.catch (fn [error] (is (nil? error) (str error))))
         (.finally (fn []
-                    (if (some? original-home)
-                      (aset env "HOME" original-home)
-                      (js-delete env "HOME"))
+                    (doseq [[k v] (map vector vars saved)]
+                      (if (some? v) (aset env k v) (js-delete env k)))
                     (.rmSync fs home #js {:recursive true :force true})
                     (done))))))
 
@@ -411,3 +413,127 @@
                            (check "/admin/apollo" "http://127.0.0.1:8000" 200)])
                      (.catch (fn [e] (is false (str e))))
                      (.finally (fn [] (.close server done)))))))))))
+
+(defn- json-line [record]
+  (str (js/JSON.stringify (clj->js record)) "\n"))
+
+(deftest codex-discovery-search-and-tail-test
+  (async done
+    (synthetic-home
+     "ccboard-codex-"
+     (fn [home]
+       (let [dir (.join path home ".codex" "sessions" "2026" "01" "02")
+             file (.join path dir "rollout-demo.jsonl")
+             server (graphql-test-server)
+             sid (c.util/encode-id "Session" "@codex/2026%2F01%2F02%2Frollout-demo.jsonl")
+             query "query ($id: ID!) { node(id: $id) { ... on Session {
+                      revision search(text: \"NEEDLE\") { index messageId snippet }
+                      messages(first: 2) { pageInfo { endCursor } edges { node {
+                        __typename ... on UserMessage { message { content { text } } }
+                      } } }
+                    } } }"
+             item (fn [payload] (json-line {:type "response_item" :payload payload}))
+             original (item {:type "message" :role "assistant" :id "same"
+                             :content [{:type "output_text" :text "a \"needle\" here"}]})]
+         (.mkdirSync fs dir #js {:recursive true})
+         (.writeFileSync fs (.join path home ".codex" "secret.jsonl") "{}")
+         (.writeFileSync fs file
+                         (str (json-line {:type "session_meta" :payload {:cwd "/demo"}})
+                              (item {:type "message" :role "user" :id "same"
+                                     :content [{:type "input_text" :text "hello"}]})
+                              "\ninvalid\n" original))
+         (-> (graphql-data server "{ projects { edges { node { name sessions { edges { node { id } } } } } } }" {})
+             (.then (fn [data]
+                      (let [project (get-in data [:projects :edges 0 :node])]
+                        (is (= "Codex" (:name project)))
+                        (is (= sid (get-in project [:sessions :edges 0 :node :id]))))
+                      (graphql-data server query {:id sid})))
+             (.then (fn [{:keys [node]}]
+                      (let [edges (get-in node [:messages :edges])
+                            hit (first (:search node))]
+                        (is (= "SystemMessage" (get-in edges [0 :node :__typename])))
+                        (is (= "hello" (get-in edges [1 :node :message :content 0 :text])))
+                        (is (= 3 (:index hit)))
+                        (is (= "a \"needle\" here" (:snippet hit)))
+                        (-> (graphql-data server message-node-query {:id (:messageId hit)})
+                            (.then (fn [data]
+                                     (is (= "AssistantMessage" (get-in data [:node :__typename])))
+                                     (is (= (.trim original) (get-in data [:node :rawMessage])))
+                                     (.appendFileSync fs file (json-line {:type "event_msg"
+                                                                          :payload {:type "agent_message"
+                                                                                    :message "needle again"}}))
+                                     (graphql-data server query {:id sid})))
+                            (.then (fn [data]
+                                     (is (not= (:revision node) (get-in data [:node :revision])))
+                                     (is (= [3 4] (mapv :index (get-in data [:node :search]))))
+                                     (graphql-data server message-page-query
+                                                   {:id sid :after (c.util/encode-cursor 3)})))))))
+             (.then (fn [data]
+                      (is (= ["AssistantMessage"]
+                             (mapv #(get-in % [:node :__typename]) (get-in data [:node :messages :edges]))))
+                      (graphql-data server query {:id (c.util/encode-id "Session" "@codex/..%2Fsecret.jsonl")})))
+             (.then #(is (nil? (:node %)))))))
+     done)))
+
+(deftest normalized-and-tool-records-test
+  (async done
+    (synthetic-home
+     "ccboard-cagent-"
+     (fn [home]
+       (let [dir (.join path home "sessions" "agent-demo")
+             server (graphql-test-server)]
+         (.mkdirSync fs dir #js {:recursive true})
+         (.writeFileSync fs (.join path dir "output.jsonl")
+                         (str (json-line {:Record "event" :Dialect "claude" :EventType "assistant"
+                                          :ToolNames ["Read"] :Payload {:Kind "tool_use" :Chars 17}})
+                              (json-line {:Record "summary" :ParsedLines 1 :SkippedCount 0})
+                              (json-line {:type "response_item"
+                                          :payload {:type "function_call" :call_id "x" :name "shell"
+                                                    :arguments "{\"cmd\":\"pwd\"}"}})
+                              (json-line {:type "response_item"
+                                          :payload {:type "function_call_output" :call_id "x" :output "/demo"}})
+                              (json-line {:type "assistant" :message {:content [{:type "text" :text "reply"}]}})))
+         (-> (graphql-data server
+                           "query ($id: ID!) { node(id: $id) { ... on Session {
+                             search(text: \"read\") { index } empty: search(text: \" \") { index }
+                             messages { edges { node {
+                               ... on SystemMessage { content }
+                               ... on SummaryMessage { summary }
+                               ... on AssistantMessage { a: message { content { id input text } } }
+                               ... on UserMessage { u: message { content { tool_use_id content } } }
+                             } } }
+                           } } }"
+                           {:id (c.util/encode-id "Session" "@cagent/agent-demo%2Foutput.jsonl")})
+             (.then (fn [{:keys [node]}]
+                      (let [nodes (mapv :node (get-in node [:messages :edges]))]
+                        (is (= [{:index 0}] (:search node)))
+                        (is (= [] (:empty node)))
+                        (is (= "claude assistant Read tool_use 17 chars" (:content (first nodes))))
+                        (is (= "1 parsed, 0 skipped" (:summary (second nodes))))
+                        (is (= "reply" (get-in nodes [4 :a :content 0 :text])))
+                        (is (= {:id "x" :text nil :input "{\"cmd\":\"pwd\"}"} (get-in nodes [2 :a :content 0])))
+                        (is (= {:tool_use_id "x" :content "/demo"} (get-in nodes [3 :u :content 0])))))))))
+     done)))
+
+(deftest inspect-ndjson-discovery-test
+  (async done
+    (synthetic-home
+     "ccboard-inspect-"
+     (fn [home]
+       (let [dir (.join path home ".inspect-jsonl" "sessions")
+             file (.join path dir "export.ndjson")]
+         (.mkdirSync fs dir #js {:recursive true})
+         (.writeFileSync fs file (json-line {:Record "event" :EventType "response_item"
+                                             :Dialect "codex" :Payload {:Kind "output_text" :Chars 42}}))
+         (.symlinkSync fs file (.join path dir "duplicate.jsonl"))
+         (.writeFileSync fs (.join path dir "notes.txt") "ignored")
+         (-> (graphql-data (graphql-test-server)
+                           "{ projects { edges { node { name sessions { edges { node {
+                              sessionId search(text: \"output_text\") { index }
+                            } } } } } } }" {})
+             (.then (fn [data]
+                      (let [projects (get-in data [:projects :edges])]
+                        (is (= ["inspect-jsonl"] (mapv #(get-in % [:node :name]) projects)))
+                        (is (= [{:node {:sessionId "export.ndjson" :search [{:index 0}]}}]
+                               (get-in projects [0 :node :sessions :edges])))))))))
+     done)))

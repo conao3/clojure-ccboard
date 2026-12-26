@@ -1,6 +1,6 @@
-<p align="center"><img src="docs/assets/banner.png" alt="ccboard: A dashboard for viewing Claude Code sessions and messages" width="880"></p>
+<p align="center"><img src="docs/assets/banner.png" alt="ccboard: A dashboard for Claude Code, Codex and cagent sessions" width="880"></p>
 
-<p align="center"><strong>A dashboard for viewing Claude Code sessions and messages</strong></p>
+<p align="center"><strong>A dashboard for Claude Code, Codex and cagent sessions</strong></p>
 
 <p align="center"><a href="https://github.com/conao3/clojure-ccboard/actions/workflows/ci.yml"><img src="https://github.com/conao3/clojure-ccboard/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a> <a href="https://github.com/conao3/clojure-ccboard/releases"><img src="https://img.shields.io/github/v/tag/conao3/clojure-ccboard" alt="Latest tag"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/clojure-ccboard" alt="License"></a> <a href="https://github.com/conao3/clojure-ccboard/stargazers"><img src="https://img.shields.io/github/stars/conao3/clojure-ccboard?style=flat" alt="GitHub stars"></a></p>
 
@@ -8,15 +8,16 @@
 
 <h1>ccboard</h1>
 
-A dashboard for viewing Claude Code sessions and messages, built with ClojureScript and Apollo GraphQL.
+A dashboard for Claude Code, Codex and cagent sessions, built with ClojureScript and Apollo GraphQL.
 
 ## Overview
 
-ccboard (Claude Code Dashboard) provides a web interface for browsing and analyzing Claude Code sessions. The frontend is built with ClojureScript and Reagent, while the backend uses Express with Apollo Server to expose a GraphQL API.
+ccboard provides a web interface for browsing local session transcripts. The frontend is built with ClojureScript and Reagent, while the backend uses Express with Apollo Server to expose a GraphQL API.
 
 ## Features
 
-- Browse Claude Code sessions and conversations
+- Browse Claude Code, Codex, cagent and inspect-jsonl transcripts
+- Follow live messages and jump to search results anywhere in a session
 - View detailed message history with syntax highlighting
 - Modern UI with Adobe Spectrum design tokens
 - GraphQL API with forward and backward pagination for session messages
@@ -50,6 +51,30 @@ The code button that appears when you hover over a message opens its raw data, w
 ![Raw data dialog of a message with the YAML and JSON copy buttons](images/raw-message.png)
 
 The screenshots show demo data in the dark theme.
+
+## Session sources and navigation
+
+Claude Code projects come from `~/.claude.json` and `~/.claude/projects`.
+The sidebar also lists these sources when they contain session files.
+Each file is one session. Nested directories are included.
+
+| Source | Location |
+| --- | --- |
+| Codex | `$CODEX_HOME/sessions`, defaulting to `~/.codex/sessions` |
+| cagent | `$CAGENT_SESSION_DIR`, then `$XDG_RUNTIME_DIR/cagent/session`, then `${XDG_STATE_HOME:-~/.local/state}/cagent/session` |
+| inspect-jsonl | `$CCBOARD_INSPECT_DIR`, defaulting to `~/.inspect-jsonl/sessions` |
+
+The three sources accept `.jsonl` and `.ndjson` files. Point the environment
+variables only at directories intended for display. cagent sessions use
+`<session-id>/output.jsonl`. For normalized `rust-inspect-jsonl` exports,
+ccboard displays event metadata and parse summaries. An export containing
+only payload kinds and character counts cannot supply the original conversation text.
+
+Use **Search session** for case-insensitive text matches across the whole file.
+Select a result to load the surrounding records and highlight its source.
+**Back to start** returns to the first page. **Jump to live** opens the latest
+20 records. At the end of a session, ccboard checks for changes every two
+seconds and follows appended messages while you stay at the bottom.
 
 ## Server configuration
 

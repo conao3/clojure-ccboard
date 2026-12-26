@@ -10,6 +10,7 @@
    ["node:path" :as path]
    [camel-snake-kebab.core :as csk]
    [clojure.string :as str]
+   [conao3.ccboard.backend.transcript :as transcript]
    [conao3.ccboard.lib :as c.lib]
    [conao3.ccboard.util :as c.util]
    [schema.core :as s]
@@ -41,41 +42,79 @@
           {:projects {}}
           (throw e))))))
 
+(defn- sources []
+  (let [home (.homedir os)
+        codex (or (not-empty js/process.env.CODEX_HOME) (.join path home ".codex"))
+        state (or (not-empty js/process.env.XDG_STATE_HOME) (.join path home ".local" "state"))
+        runtime (or (not-empty js/process.env.XDG_RUNTIME_DIR) state)]
+    {"@codex" ["Codex" (.join path codex "sessions")]
+     "@cagent" ["cagent" (or (not-empty js/process.env.CAGENT_SESSION_DIR)
+                             (.join path runtime "cagent" "session"))]
+     "@inspect" ["inspect-jsonl" (or (not-empty js/process.env.CCBOARD_INSPECT_DIR)
+                                     (.join path home ".inspect-jsonl" "sessions"))]}))
+
+(defn- transcript-file? [file]
+  (and file (or (str/ends-with? file ".jsonl") (str/ends-with? file ".ndjson"))))
+
 (defn- session-path [project-id session-id]
-  (.join path (projects-dir) project-id (str session-id ".jsonl")))
+  (if-let [[_ root] (get (sources) project-id)]
+    ;; Nested source paths use a single URL segment. Validate each decoded
+    ;; component, including direct node lookups that bypass discovery.
+    (let [relative (try (js/decodeURIComponent session-id) (catch :default _ nil))
+          parts (when (transcript-file? relative) (str/split relative #"/" -1))]
+      (when (and (seq parts) (every? c.util/path-segment? parts))
+        (reduce (fn [dir part]
+                  (let [entry (.join path dir part)]
+                    (if (.isSymbolicLink (.lstatSync fs entry))
+                      (reduced nil)
+                      entry)))
+                root parts)))
+    (.join path (projects-dir) project-id (str session-id ".jsonl"))))
 
 (defn- read-session [project-id session-id]
   (try
-    (let [stat (.statSync fs (session-path project-id session-id))]
-      (when (.isFile stat)
-        (c.lib/make-session project-id session-id (.toISOString (.-birthtime stat)))))
+    (when-let [file (session-path project-id session-id)]
+      (let [stat (.statSync fs file)]
+        (when (.isFile stat)
+          (assoc (c.lib/make-session project-id session-id (.toISOString (.-birthtime stat)))
+                 :revision (str (.-ino stat) ":" (.-size stat) ":" (.-mtimeMs stat))))))
     (catch :default e
       (when-not (missing-file? e)
         (throw e)))))
 
-(defn ^:private list-sessions [project-id]
-  (let [project-dir (.join path (projects-dir) project-id)
-        files (try (js->clj (.readdirSync fs project-dir)) (catch :default _ []))]
+(defn- list-sessions [project-id]
+  (let [[_ root] (get (sources) project-id)
+        dir (or root (.join path (projects-dir) project-id))
+        files (try (.readdirSync fs dir #js {:recursive (boolean root)})
+                   (catch :default _ #js []))]
     (->> files
-         (filter #(and (str/ends-with? % ".jsonl") (not (str/starts-with? % "agent-"))))
-         (keep #(read-session project-id (subs % 0 (- (count %) 6))))
+         (filter (if root transcript-file?
+                     #(and (str/ends-with? % ".jsonl") (not (str/starts-with? % "agent-")))))
+         (keep (fn [file]
+                 (read-session project-id (if root
+                                            (js/encodeURIComponent (str/replace file path/sep "/"))
+                                            (subs file 0 (- (count file) 6))))))
          (sort-by (juxt :createdAt :sessionId))
          reverse
          vec)))
 
-(defn ^:private list-projects []
-  (c.lib/claude-json->projects (read-claude-json)))
+(defn- list-projects []
+  (let [extra (for [[id [label root]] (sources)
+                    :when (.existsSync fs root)]
+                {:typename "Project" :projectId id :name label
+                 :id (c.util/encode-id "Project" id)})]
+    (into (vec extra) (c.lib/claude-json->projects (read-claude-json)))))
 
 (defn ^:private parse-message-line [project-id session-id idx line]
   (try
-    (let [parsed-data (js->clj (js/JSON.parse line) :keywordize-keys true)
+    (let [parsed-data (transcript/normalize (js->clj (js/JSON.parse line) :keywordize-keys true))
           message-id (or (some #(when (string? %) %) [(:uuid parsed-data) (:messageId parsed-data)])
                          (str idx))]
       (c.lib/parse-message parsed-data project-id session-id message-id idx line stringify))
     (catch :default _e
       (c.lib/parse-broken-message project-id session-id idx line))))
 
-(defn ^:private read-lines-paginated [file-path {:keys [first-n after-cursor last-n before-cursor]}]
+(defn ^:private read-lines-paginated [file-path {:keys [first-n after-cursor last-n before-cursor needle]}]
   (let [after-idx (c.util/decode-cursor after-cursor)
         before-idx (c.util/decode-cursor before-cursor)
         backward? (and (nil? first-n) (some? last-n))
@@ -101,6 +140,10 @@
                  (let [i @idx]
                    (swap! idx inc)
                    (cond
+                     needle
+                     (when-let [snippet (transcript/snippet needle line)]
+                       (swap! rows conj [i snippet]))
+
                      (and after-idx (<= i after-idx))
                      (reset! has-previous? true)
 
@@ -149,10 +192,11 @@
 (defn- read-message [project-id session-id idx]
   (let [args {:first-n 1
               :after-cursor (when (pos? idx) (c.util/encode-cursor (dec idx)))}]
-    (-> (read-lines-paginated (session-path project-id session-id) args)
-        (.then (fn [{:keys [rows]}]
-                 (when-let [[_ line] (first rows)]
-                   (parse-message-line project-id session-id idx line)))))))
+    (when (read-session project-id session-id)
+      (-> (read-lines-paginated (session-path project-id session-id) args)
+          (.then (fn [{:keys [rows]}]
+                   (when-let [[_ line] (first rows)]
+                     (parse-message-line project-id session-id idx line))))))))
 
 (defn ^:private node-resolver [^js args]
   (let [{:keys [node-type raw-id]} (c.util/decode-id (.-id args))]
@@ -185,6 +229,20 @@
        (map (fn [field] [field (fn [obj] (aget obj (csk/->camelCaseString field)))]))
        (into {})))
 
+(defn- search-messages [parent ^js args]
+  (let [project-id (aget parent "projectId")
+        session-id (aget parent "sessionId")
+        needle (str/lower-case (str/trim (.-text args)))]
+    (if (empty? needle)
+      #js []
+      (-> (read-lines-paginated (session-path project-id session-id) {:needle needle})
+          (.then (fn [{:keys [rows]}]
+                   (into-array
+                    (map (fn [[idx snippet]]
+                           #js {:messageId (c.util/encode-id "Message" (str project-id "/" session-id "/" idx))
+                                :index idx :snippet snippet})
+                         rows))))))))
+
 (def resolvers
   {"Query" {"hello" (fn [] "Hello from Apollo Server!")
             "projects" (fn [_ ^js args]
@@ -204,7 +262,8 @@
                     (c.util/paginate (js-args->pagination-args args))
                     c.util/->camelCaseKeywordMap
                     clj->js))}
-   "Session" {"messages"
+   "Session" {"search" search-messages
+              "messages"
               (fn [parent args]
                 (let [project-id (aget parent "projectId")
                       session-id (aget parent "sessionId")]
